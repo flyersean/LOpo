@@ -120,14 +120,14 @@ scene.add(dir2);
 // Grid & Thick Long Axes (matching side-panel colors: X=#ef4444, Y=#22c55e, Z=#3b82f6)
 const AXIS_COLORS = { x: 0xef4444, y: 0x22c55e, z: 0x3b82f6 };
 
-let gridHelper = new THREE.GridHelper(600, 60, 0x3b475c, 0x1e2430);
-scene.add(gridHelper);
+let gridHelper = null;
 
-// ---------- Theme Toggle (Light / Dark) ----------
-function applyTheme(theme) {
-  const isLight = theme === 'light';
-  document.documentElement.dataset.theme = isLight ? 'light' : 'dark';
-  scene.background = new THREE.Color(isLight ? 0xe8edf4 : 0x0f1217);
+function rebuildGridHelper() {
+  const isLight = document.documentElement.dataset.theme === 'light';
+  const stepEl = document.getElementById('grid-step');
+  const gridStep = Math.max(1, parseFloat(stepEl && stepEl.value) || 10);
+  const size = 600;
+  const divisions = Math.max(2, Math.min(300, Math.round(size / gridStep)));
   if (gridHelper) {
     scene.remove(gridHelper);
     gridHelper.geometry.dispose();
@@ -135,12 +135,20 @@ function applyTheme(theme) {
     else gridHelper.material.dispose();
   }
   gridHelper = new THREE.GridHelper(
-    600,
-    60,
+    size,
+    divisions,
     isLight ? 0x94a3b8 : 0x3b475c,
     isLight ? 0xcbd5e1 : 0x1e2430
   );
   scene.add(gridHelper);
+}
+
+// ---------- Theme Toggle (Light / Dark) ----------
+function applyTheme(theme) {
+  const isLight = theme === 'light';
+  document.documentElement.dataset.theme = isLight ? 'light' : 'dark';
+  scene.background = new THREE.Color(isLight ? 0xe8edf4 : 0x0f1217);
+  rebuildGridHelper();
   const btn = document.getElementById('btn-theme-toggle');
   if (btn) btn.textContent = isLight ? '☾ Dark' : '☀ Light';
   try { localStorage.setItem('slidermodeler-theme', isLight ? 'light' : 'dark'); } catch {}
@@ -630,7 +638,7 @@ function rebuildScene() {
           if (len < 1e-4) continue;
           const selected = state.selectedEdges.has(key);
           const cyl = new THREE.Mesh(
-            new THREE.CylinderGeometry(selected ? 0.95 : 0.48, selected ? 0.95 : 0.48, len, 6),
+            new THREE.CylinderGeometry(selected ? 0.45 : 0.22, selected ? 0.45 : 0.22, len, 6),
             new THREE.MeshBasicMaterial({ color: selected ? 0xf59e0b : 0x38bdf8, depthTest: !selected })
           );
           cyl.position.copy(va).add(vb).multiplyScalar(0.5);
@@ -642,10 +650,12 @@ function rebuildScene() {
       }
     }
 
-    // Show vertices in vertex mode
+    // Show vertices in vertex mode (small visual dot + larger invisible hit-box for easy picking)
     if (isActive && state.mode === 'vertex') {
-      const vertGeo = new THREE.SphereGeometry(1.4, 10, 10);
-      const vertSelGeo = new THREE.SphereGeometry(1.9, 10, 10);
+      const vertGeo = new THREE.SphereGeometry(0.65, 10, 10);
+      const vertSelGeo = new THREE.SphereGeometry(0.95, 10, 10);
+      const vertHitGeo = new THREE.SphereGeometry(2.2, 8, 8);
+      const vertHitMat = new THREE.MeshBasicMaterial({ visible: false });
       for (let vi = 0; vi < part.verts.length; vi++) {
         const v = part.verts[vi];
         const selected = state.selectedVerts.has(vi);
@@ -655,7 +665,11 @@ function rebuildScene() {
         );
         vm.position.set(v[0], v[1], v[2]);
         overlayGroup.add(vm);
-        vertPickMeshes.push({ mesh: vm, partId: part.id, vertIdx: vi });
+
+        const hitMesh = new THREE.Mesh(vertHitGeo, vertHitMat);
+        hitMesh.position.set(v[0], v[1], v[2]);
+        overlayGroup.add(hitMesh);
+        vertPickMeshes.push({ mesh: hitMesh, partId: part.id, vertIdx: vi });
       }
     }
   }
@@ -1068,6 +1082,35 @@ function rebuildAll() {
 }
 
 // ---------- Snapping ----------
+function updateSnapIndicator() {
+  const el = document.getElementById('snap-indicator');
+  if (!el) return;
+  const snapGrid = document.getElementById('snap-grid').checked;
+  const gridStep = Math.max(1, parseFloat(document.getElementById('grid-step').value) || 10);
+  const snapFace = document.getElementById('snap-face').checked;
+  const snapVert = document.getElementById('snap-vert').checked;
+  const parts = [];
+  if (snapGrid) parts.push(`Grid ${gridStep}mm`);
+  if (snapFace) parts.push('Face');
+  if (snapVert) parts.push('Intersect');
+  el.textContent = parts.length ? `Snap: ${parts.join(' · ')}` : 'Snap: Off';
+}
+
+['snap-grid', 'snap-face', 'snap-vert'].forEach(id => {
+  const el = document.getElementById(id);
+  if (el) el.addEventListener('change', updateSnapIndicator);
+});
+const gridStepInput = document.getElementById('grid-step');
+if (gridStepInput) {
+  const onGridStepChange = () => {
+    rebuildGridHelper();
+    updateSnapIndicator();
+  };
+  gridStepInput.addEventListener('input', onGridStepChange);
+  gridStepInput.addEventListener('change', onGridStepChange);
+}
+updateSnapIndicator();
+
 function getSnappedPoint(event) {
   const rect = canvas.getBoundingClientRect();
   mouseNDC.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
@@ -2498,45 +2541,60 @@ function getKnifeSnapPoint(e) {
   const entry = activeEntries.find(pm => pm.mesh === hit.object);
   const fi = entry ? entry.triToFace[hit.faceIndex] : -1;
   const p = [hit.point.x, hit.point.y, hit.point.z];
+  const snapVert = document.getElementById('snap-vert').checked;
+  const snapGrid = document.getElementById('snap-grid').checked;
+  const gridStep = Math.max(1, parseFloat(document.getElementById('grid-step').value) || 10);
 
   // 1. Snap to existing vertex of the hit face (or part)
   const snapThresh = 6;
   let bestPos = p;
   let kind = 'Face';
-  let bestVD = snapThresh;
   const f = (fi >= 0 && fi < part.faces.length) ? part.faces[fi] : null;
-  const vertList = f ? f : part.verts.map((_, i) => i);
-  for (const vi of vertList) {
-    const v = part.verts[vi];
-    const d = Math.hypot(v[0] - p[0], v[1] - p[1], v[2] - p[2]);
-    if (d < bestVD) {
-      bestVD = d;
-      bestPos = [v[0], v[1], v[2]];
-      kind = 'Vertex';
+  if (snapVert) {
+    let bestVD = snapThresh;
+    const vertList = f ? f : part.verts.map((_, i) => i);
+    for (const vi of vertList) {
+      const v = part.verts[vi];
+      const d = Math.hypot(v[0] - p[0], v[1] - p[1], v[2] - p[2]);
+      if (d < bestVD) {
+        bestVD = d;
+        bestPos = [v[0], v[1], v[2]];
+        kind = 'Vertex';
+      }
+    }
+
+    // 2. If not snapped to a vertex, snap to nearest edge (or edge midpoint) of the hit face
+    if (kind === 'Face' && f) {
+      let bestED = snapThresh;
+      for (let i = 0; i < f.length; i++) {
+        const a = part.verts[f[i]];
+        const b = part.verts[f[(i + 1) % f.length]];
+        const abx = b[0] - a[0], aby = b[1] - a[1], abz = b[2] - a[2];
+        const lenSq = abx * abx + aby * aby + abz * abz;
+        if (lenSq < 1e-10) continue;
+        let t = ((p[0] - a[0]) * abx + (p[1] - a[1]) * aby + (p[2] - a[2]) * abz) / lenSq;
+        t = Math.max(0, Math.min(1, t));
+        // Slight magnetic snap to exact midpoint
+        if (Math.abs(t - 0.5) < 0.08) t = 0.5;
+        const qx = a[0] + abx * t, qy = a[1] + aby * t, qz = a[2] + abz * t;
+        const d = Math.hypot(p[0] - qx, p[1] - qy, p[2] - qz);
+        if (d < bestED) {
+          bestED = d;
+          bestPos = [qx, qy, qz];
+          kind = t === 0.5 ? 'Edge Midpoint' : 'Edge';
+        }
+      }
     }
   }
 
-  // 2. If not snapped to a vertex, snap to nearest edge (or edge midpoint) of the hit face
-  if (kind === 'Face' && f) {
-    let bestED = snapThresh;
-    for (let i = 0; i < f.length; i++) {
-      const a = part.verts[f[i]];
-      const b = part.verts[f[(i + 1) % f.length]];
-      const abx = b[0] - a[0], aby = b[1] - a[1], abz = b[2] - a[2];
-      const lenSq = abx * abx + aby * aby + abz * abz;
-      if (lenSq < 1e-10) continue;
-      let t = ((p[0] - a[0]) * abx + (p[1] - a[1]) * aby + (p[2] - a[2]) * abz) / lenSq;
-      t = Math.max(0, Math.min(1, t));
-      // Slight magnetic snap to exact midpoint
-      if (Math.abs(t - 0.5) < 0.08) t = 0.5;
-      const qx = a[0] + abx * t, qy = a[1] + aby * t, qz = a[2] + abz * t;
-      const d = Math.hypot(p[0] - qx, p[1] - qy, p[2] - qz);
-      if (d < bestED) {
-        bestED = d;
-        bestPos = [qx, qy, qz];
-        kind = t === 0.5 ? 'Edge Midpoint' : 'Edge';
-      }
-    }
+  // 3. Grid snap if not snapped to vertex/edge
+  if (kind === 'Face' && snapGrid) {
+    bestPos = [
+      Math.round(bestPos[0] / gridStep) * gridStep,
+      Math.round(bestPos[1] / gridStep) * gridStep,
+      Math.round(bestPos[2] / gridStep) * gridStep,
+    ];
+    kind = `Face + Grid ${gridStep}mm`;
   }
 
   document.getElementById('snap-indicator').textContent =
@@ -3417,6 +3475,36 @@ function importOBJText(text, filename = 'model.obj') {
     setStatus(`No valid mesh faces found in "${filename}".`);
     return;
   }
+
+  // Compute combined bounding box of imported parts
+  let minX = Infinity, maxX = -Infinity;
+  let minY = Infinity, maxY = -Infinity;
+  let minZ = Infinity, maxZ = -Infinity;
+  for (const p of imported) {
+    for (const v of p.verts) {
+      if (v[0] < minX) minX = v[0]; if (v[0] > maxX) maxX = v[0];
+      if (v[1] < minY) minY = v[1]; if (v[1] > maxY) maxY = v[1];
+      if (v[2] < minZ) minZ = v[2]; if (v[2] > maxZ) maxZ = v[2];
+    }
+  }
+  const extentX = maxX - minX;
+  const extentY = maxY - minY;
+  const extentZ = maxZ - minZ;
+  const maxExtent = Math.max(extentX, extentY, extentZ);
+
+  // Auto-scale meter-scale OBJ exports (e.g. < 10mm) up to ~150mm so they're visible in mm workspace
+  let scaleApplied = 1;
+  if (maxExtent > 0 && maxExtent < 10) {
+    scaleApplied = 150 / maxExtent;
+    for (const p of imported) {
+      for (const v of p.verts) {
+        v[0] *= scaleApplied;
+        v[1] *= scaleApplied;
+        v[2] *= scaleApplied;
+      }
+    }
+  }
+
   pushUndo();
   state.colorCounter += imported.length;
   for (const p of imported) state.parts.push(p);
@@ -3425,8 +3513,10 @@ function importOBJText(text, filename = 'model.obj') {
   state.selectedEdges.clear();
   state.selectedVerts.clear();
   rebuildAll();
+
   const withUV = imported.filter(p => p.uv).length;
-  setStatus(`Imported "${filename}" (${imported.length} part${imported.length === 1 ? '' : 's'}, ${withUV} with UVs).`);
+  const scaleNote = scaleApplied !== 1 ? `, auto-scaled ${scaleApplied.toFixed(1)}× from meters to mm` : '';
+  setStatus(`Imported "${filename}" (${imported.length} part${imported.length === 1 ? '' : 's'}, ${withUV} with UVs${scaleNote}).`);
 }
 
 document.getElementById('btn-file-save')?.addEventListener('click', saveProjectFile);

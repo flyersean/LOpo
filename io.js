@@ -80,25 +80,25 @@ function buildUVFromFaceUVs(faces, faceUVs) {
     const fuv = faceUVs[fi];
     if (!fuv || fuv.length < 3) continue;
     polys.push({
-      faceIdx: fi,
-      pts: fuv.map(([u, v]) => [u * sheetSize, (1 - v) * sheetSize])
+      fi,
+      poly: fuv.map(([u, v]) => [u * sheetSize, (1 - v) * sheetSize])
     });
   }
 
   return {
     faceUVs,
     islands: [{
-      faces: polys.map(p => p.faceIdx),
+      faces: polys.map(p => p.fi),
       polys,
       creases: [],
-      x: 0,
-      y: 0,
-      w: sheetSize,
-      h: sheetSize
+      offsetX: 0,
+      offsetY: 0,
+      width: sheetSize,
+      height: sheetSize
     }],
-    sheetWidth: sheetSize,
-    sheetHeight: sheetSize,
-    scale: 1 / sheetSize
+    sheetWidthMm: sheetSize,
+    sheetHeightMm: sheetSize,
+    uvSpan: sheetSize
   };
 }
 
