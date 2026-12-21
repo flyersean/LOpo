@@ -389,6 +389,18 @@ select { flex: 1; }
   font-size: 12px;
 }
 .group-item .g-vis.on { color: var(--text); }
+.group-item .g-color {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: none;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.group-item .g-color::-webkit-color-swatch-wrapper { padding: 0; }
+.group-item .g-color::-webkit-color-swatch { border: none; border-radius: 2px; }
 .group-item .g-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .group-item .g-meta { color: var(--muted); font-size: 10px; }
 

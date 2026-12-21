@@ -755,8 +755,10 @@ function rebuildUI() {
   for (const p of state.parts) {
     const item = document.createElement('div');
     item.className = 'group-item' + (p.id === state.activePartId ? ' active' : '');
+    const hexColor = '#' + new THREE.Color(p.color ?? 0x60a5fa).getHexString();
     item.innerHTML = `
       <button class="g-vis ${p.visible ? 'on' : ''}" title="Show / Hide">${p.visible ? '👁' : '✕'}</button>
+      <input type="color" class="g-color" value="${hexColor}" title="Part Color" />
       <span class="g-name">${p.name}</span>
       <span class="g-meta">${p.mirror.enabled ? '⇄ ' : ''}${p.faces.length}f</span>
     `;
@@ -764,6 +766,24 @@ function rebuildUI() {
       e.stopPropagation();
       p.visible = !p.visible;
       rebuildAll();
+    });
+    const colorInput = item.querySelector('.g-color');
+    let colorUndoPushed = false;
+    colorInput.addEventListener('click', (e) => e.stopPropagation());
+    colorInput.addEventListener('input', (e) => {
+      e.stopPropagation();
+      if (!colorUndoPushed) {
+        pushUndo();
+        colorUndoPushed = true;
+      }
+      p.color = e.target.value;
+      rebuildScene();
+    });
+    colorInput.addEventListener('change', (e) => {
+      e.stopPropagation();
+      colorUndoPushed = false;
+      p.color = e.target.value;
+      rebuildScene();
     });
     item.addEventListener('click', () => {
       commitTransformIfDirty();
@@ -1966,7 +1986,35 @@ document.getElementById('btn-cancel-mirror').addEventListener('click', () => {
 });
 
 // ---------- Primitives & Groups ----------
+async function addP47Primitive() {
+  try {
+    const res = await fetch('./p47_thunderbolt_900mm.smod');
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const text = await res.text();
+    const loaded = deserializeProject(text);
+    if (!loaded.parts || !loaded.parts.length) throw new Error('No parts found in P-47 template');
+    commitTransformIfDirty();
+    pushUndo();
+    for (const part of loaded.parts) {
+      part.id = `part_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      state.parts.push(part);
+    }
+    state.activePartId = loaded.parts[0].id;
+    state.selectedFaces.clear();
+    state.selectedVerts.clear();
+    resetTransformSliders();
+    rebuildAll();
+    setStatus(`Added P-47 Thunderbolt (${loaded.parts.length} parts, 900mm span).`);
+  } catch (err) {
+    setStatus(`Failed to load P-47 primitive: ${err.message}`);
+  }
+}
+
 function addPrimitive(type) {
+  if (type === 'p47') {
+    addP47Primitive();
+    return;
+  }
   commitTransformIfDirty();
   pushUndo();
   const c = state.colorCounter++;
