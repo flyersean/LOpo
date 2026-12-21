@@ -25,6 +25,23 @@
         <span class="brand-tag">Manifold + Polygon Modeler</span>
       </div>
 
+      <div class="tool-group file-menu-wrap" id="file-controls">
+        <button class="tool-btn" id="btn-file-menu" title="File — Save, Open, Import &amp; Export">File ▾</button>
+        <div class="dropdown-menu" id="file-dropdown" hidden>
+          <button class="dropdown-item" id="btn-file-save" title="Save Project (.smod) — preserves parts, seams, UVs &amp; 3D drawing (Ctrl+S)">💾 Save Project (.smod) <span class="kbd">Ctrl+S</span></button>
+          <button class="dropdown-item" id="btn-file-open" title="Open Project (.smod)">📂 Open Project (.smod)</button>
+          <div class="dropdown-sep"></div>
+          <button class="dropdown-item" id="btn-file-export-obj" title="Export 3D Model (.obj with UVs)">⬇ Export OBJ (.obj)</button>
+          <button class="dropdown-item" id="btn-file-import-obj" title="Import 3D Model (.obj with UVs)">⬆ Import OBJ (.obj)</button>
+          <div class="dropdown-sep"></div>
+          <button class="dropdown-item" id="btn-file-export-stl" title="Export 3D Model (.stl binary)">⬇ Export STL (.stl)</button>
+          <button class="dropdown-item" id="btn-file-import-stl" title="Import 3D Model (.stl binary or ASCII)">⬆ Import STL (.stl)</button>
+        </div>
+        <input type="file" id="file-open-input" accept=".smod,.json" style="display:none" />
+        <input type="file" id="file-import-obj-input" accept=".obj" style="display:none" />
+        <input type="file" id="file-import-stl-input" accept=".stl" style="display:none" />
+      </div>
+
       <div class="tool-group" id="select-modes">
         <button class="tool-btn active" data-mode="object" title="Object / Group Mode (1)">Object</button>
         <button class="tool-btn" data-mode="face" title="Face Mode (2)">Face</button>
@@ -58,17 +75,6 @@
         <button class="tool-btn" data-cam="right" title="Side / Right View (XY)">Side</button>
         <button class="tool-btn accent" id="btn-perp-face" title="Align camera perpendicular to selected face (N)">⊥ Face</button>
         <button class="tool-btn" id="btn-solid-view" title="Toggle Solid Display Mode — clean shaded solid with main feature edges only (V)">◩ Solid</button>
-      </div>
-
-      <div class="sep"></div>
-
-      <div class="tool-group" id="file-controls">
-        <button class="tool-btn" id="btn-file-save" title="Save Project (.smod) — preserves parts, seams, UVs &amp; 3D drawing (Ctrl+S)">💾 Save</button>
-        <button class="tool-btn" id="btn-file-open" title="Open Project (.smod)">📂 Open</button>
-        <button class="tool-btn" id="btn-file-export-obj" title="Export 3D Model (.obj with UVs)">⬇ OBJ</button>
-        <button class="tool-btn" id="btn-file-import-obj" title="Import 3D Model (.obj with UVs)">⬆ OBJ</button>
-        <input type="file" id="file-open-input" accept=".smod,.json" style="display:none" />
-        <input type="file" id="file-import-obj-input" accept=".obj" style="display:none" />
       </div>
 
       <div class="sep"></div>

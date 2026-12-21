@@ -1,8 +1,10 @@
 # LOpo
 
+**[Launch LOpo in your browser →](https://flyersean.github.io/LOpo/)**
+
 **LOpo** is a browser-based, slider-driven low-poly 3D polygon & CSG modeler built for precision millimeter modeling, papercraft/foamboard pattern unwrapping, and rapid prototyping. It runs with zero build step using ES modules, Three.js, and Manifold-3D.
 
-![LOpo Screenshot](docs/screenshot.png)
+[![LOpo Screenshot](docs/screenshot.png)](https://flyersean.github.io/LOpo/)
 
 ## Features
 

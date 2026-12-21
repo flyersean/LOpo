@@ -47,6 +47,8 @@ import {
 import {
   exportPartsToOBJ,
   importPartsFromOBJ,
+  exportPartsToSTL,
+  importPartsFromSTL,
   serializeProject,
   deserializeProject
 } from './io.js';
@@ -3519,10 +3521,114 @@ function importOBJText(text, filename = 'model.obj') {
   setStatus(`Imported "${filename}" (${imported.length} part${imported.length === 1 ? '' : 's'}, ${withUV} with UVs${scaleNote}).`);
 }
 
-document.getElementById('btn-file-save')?.addEventListener('click', saveProjectFile);
-document.getElementById('btn-file-export-obj')?.addEventListener('click', exportOBJFile);
+async function exportSTLFile() {
+  const visibleParts = state.parts.filter(p => p.visible !== false);
+  const targets = visibleParts.length ? visibleParts : state.parts;
+  if (!targets.length) {
+    setStatus('Nothing to export — add a part first.');
+    return;
+  }
+  const stlBuf = exportPartsToSTL(targets);
+  const blob = new Blob([stlBuf], { type: 'application/octet-stream' });
+  const baseName = (getActivePart()?.name || 'model').replace(/[^a-z0-9_-]+/gi, '_');
+  const res = await saveBlobWithDialog(
+    blob,
+    `${baseName}.stl`,
+    'application/octet-stream',
+    '.stl',
+    'STL 3D Model (.stl)'
+  );
+  if (res === 'cancelled') {
+    setStatus('STL export cancelled.');
+  } else {
+    setStatus(`Exported "${baseName}.stl" (${targets.length} part${targets.length === 1 ? '' : 's'}).`);
+  }
+}
+
+function importSTLBuffer(arrayBuffer, filename = 'model.stl') {
+  const imported = importPartsFromSTL(arrayBuffer, {
+    name: filename,
+    genIdFn: genId,
+    nextColorFn: nextColor,
+    colorStart: state.colorCounter
+  });
+  if (!imported.length) {
+    setStatus(`No valid triangles found in "${filename}".`);
+    return;
+  }
+
+  let minX = Infinity, maxX = -Infinity;
+  let minY = Infinity, maxY = -Infinity;
+  let minZ = Infinity, maxZ = -Infinity;
+  for (const p of imported) {
+    for (const v of p.verts) {
+      if (v[0] < minX) minX = v[0]; if (v[0] > maxX) maxX = v[0];
+      if (v[1] < minY) minY = v[1]; if (v[1] > maxY) maxY = v[1];
+      if (v[2] < minZ) minZ = v[2]; if (v[2] > maxZ) maxZ = v[2];
+    }
+  }
+  const maxExtent = Math.max(maxX - minX, maxY - minY, maxZ - minZ);
+  let scaleApplied = 1;
+  if (maxExtent > 0 && maxExtent < 10) {
+    scaleApplied = 150 / maxExtent;
+    for (const p of imported) {
+      for (const v of p.verts) {
+        v[0] *= scaleApplied;
+        v[1] *= scaleApplied;
+        v[2] *= scaleApplied;
+      }
+    }
+  }
+
+  pushUndo();
+  state.colorCounter += imported.length;
+  for (const p of imported) state.parts.push(p);
+  state.activePartId = imported[0].id;
+  state.selectedFaces.clear();
+  state.selectedEdges.clear();
+  state.selectedVerts.clear();
+  rebuildAll();
+
+  const scaleNote = scaleApplied !== 1 ? `, auto-scaled ${scaleApplied.toFixed(1)}× from meters to mm` : '';
+  setStatus(`Imported "${filename}" (${imported[0].verts.length} verts, ${imported[0].faces.length} tris${scaleNote}).`);
+}
+
+// File dropdown menu
+const btnFileMenu = document.getElementById('btn-file-menu');
+const fileDropdown = document.getElementById('file-dropdown');
+function closeFileMenu() {
+  if (fileDropdown) fileDropdown.hidden = true;
+  btnFileMenu?.classList.remove('active');
+}
+btnFileMenu?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (!fileDropdown) return;
+  const opening = fileDropdown.hidden;
+  if (opening) {
+    const rect = btnFileMenu.getBoundingClientRect();
+    fileDropdown.style.left = `${rect.left}px`;
+    fileDropdown.style.top = `${rect.bottom + 4}px`;
+    fileDropdown.hidden = false;
+    btnFileMenu.classList.add('active');
+  } else {
+    closeFileMenu();
+  }
+});
+document.addEventListener('click', (e) => {
+  if (fileDropdown && !fileDropdown.hidden && !e.target.closest('#file-controls')) {
+    closeFileMenu();
+  }
+});
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') closeFileMenu();
+});
+
+document.getElementById('btn-file-save')?.addEventListener('click', () => { closeFileMenu(); saveProjectFile(); });
+document.getElementById('btn-file-export-obj')?.addEventListener('click', () => { closeFileMenu(); exportOBJFile(); });
+document.getElementById('btn-file-export-stl')?.addEventListener('click', () => { closeFileMenu(); exportSTLFile(); });
 
 document.getElementById('btn-file-open')?.addEventListener('click', () => {
+  closeFileMenu();
   const inp = document.getElementById('file-open-input');
   if (inp) { inp.value = ''; inp.click(); }
 });
@@ -3539,6 +3645,7 @@ document.getElementById('file-open-input')?.addEventListener('change', async (e)
 });
 
 document.getElementById('btn-file-import-obj')?.addEventListener('click', () => {
+  closeFileMenu();
   const inp = document.getElementById('file-import-obj-input');
   if (inp) { inp.value = ''; inp.click(); }
 });
@@ -3549,6 +3656,23 @@ document.getElementById('file-import-obj-input')?.addEventListener('change', asy
   try {
     const text = await file.text();
     importOBJText(text, file.name);
+  } catch (err) {
+    setStatus(`Failed to import "${file.name}": ${err.message || err}`);
+  }
+});
+
+document.getElementById('btn-file-import-stl')?.addEventListener('click', () => {
+  closeFileMenu();
+  const inp = document.getElementById('file-import-stl-input');
+  if (inp) { inp.value = ''; inp.click(); }
+});
+
+document.getElementById('file-import-stl-input')?.addEventListener('change', async (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  try {
+    const buf = await file.arrayBuffer();
+    importSTLBuffer(buf, file.name);
   } catch (err) {
     setStatus(`Failed to import "${file.name}": ${err.message || err}`);
   }

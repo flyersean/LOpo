@@ -1,8 +1,167 @@
-// io.js — Native .smod project Save/Open and Wavefront .obj Export/Import (with UVs)
+// io.js — Native .smod project Save/Open, Wavefront .obj Export/Import (with UVs), and Binary/ASCII .stl Export/Import
 
 function sanitizeName(name, fallback = 'Part') {
   const s = String(name || fallback).trim().replace(/[^a-zA-Z0-9._-]+/g, '_');
   return s || fallback;
+}
+
+/**
+ * Export parts array to a binary STL ArrayBuffer (triangulates quads/n-gons).
+ */
+export function exportPartsToSTL(parts) {
+  const tris = [];
+  for (const part of parts) {
+    if (!part || !part.verts || !part.faces) continue;
+    const verts = part.verts;
+    for (const f of part.faces) {
+      if (!f || f.length < 3) continue;
+      const v0 = verts[f[0]];
+      if (!v0) continue;
+      for (let i = 1; i < f.length - 1; i++) {
+        const v1 = verts[f[i]];
+        const v2 = verts[f[i + 1]];
+        if (!v1 || !v2) continue;
+        tris.push([v0, v1, v2]);
+      }
+    }
+  }
+
+  const buffer = new ArrayBuffer(84 + tris.length * 50);
+  const view = new DataView(buffer);
+  const header = 'LOpo Binary STL Export';
+  for (let i = 0; i < header.length && i < 80; i++) {
+    view.setUint8(i, header.charCodeAt(i));
+  }
+  view.setUint32(80, tris.length, true);
+
+  let offset = 84;
+  for (const [a, b, c] of tris) {
+    const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+    const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+    let nx = uy * vz - uz * vy;
+    let ny = uz * vx - ux * vz;
+    let nz = ux * vy - uy * vx;
+    const len = Math.hypot(nx, ny, nz) || 1;
+    nx /= len; ny /= len; nz /= len;
+
+    view.setFloat32(offset, nx, true); offset += 4;
+    view.setFloat32(offset, ny, true); offset += 4;
+    view.setFloat32(offset, nz, true); offset += 4;
+
+    view.setFloat32(offset, a[0], true); offset += 4;
+    view.setFloat32(offset, a[1], true); offset += 4;
+    view.setFloat32(offset, a[2], true); offset += 4;
+
+    view.setFloat32(offset, b[0], true); offset += 4;
+    view.setFloat32(offset, b[1], true); offset += 4;
+    view.setFloat32(offset, b[2], true); offset += 4;
+
+    view.setFloat32(offset, c[0], true); offset += 4;
+    view.setFloat32(offset, c[1], true); offset += 4;
+    view.setFloat32(offset, c[2], true); offset += 4;
+
+    view.setUint16(offset, 0, true); offset += 2;
+  }
+
+  return buffer;
+}
+
+/**
+ * Import a Binary or ASCII STL ArrayBuffer into a welded LOpo part.
+ */
+export function importPartsFromSTL(arrayBuffer, { name = 'Imported_STL', genIdFn, nextColorFn, colorStart = 0 } = {}) {
+  const bytes = new Uint8Array(arrayBuffer);
+  if (bytes.byteLength < 15) return [];
+
+  // Detect binary vs ASCII STL
+  let isBinary = false;
+  if (bytes.byteLength >= 84) {
+    const view = new DataView(arrayBuffer);
+    const triCount = view.getUint32(80, true);
+    const expectedSize = 84 + triCount * 50;
+    if (expectedSize === bytes.byteLength) {
+      isBinary = true;
+    }
+  }
+
+  const rawTris = [];
+  if (isBinary) {
+    const view = new DataView(arrayBuffer);
+    const triCount = view.getUint32(80, true);
+    let offset = 84;
+    for (let i = 0; i < triCount; i++) {
+      offset += 12; // skip normal
+      const v0 = [view.getFloat32(offset, true), view.getFloat32(offset + 4, true), view.getFloat32(offset + 8, true)];
+      offset += 12;
+      const v1 = [view.getFloat32(offset, true), view.getFloat32(offset + 4, true), view.getFloat32(offset + 8, true)];
+      offset += 12;
+      const v2 = [view.getFloat32(offset, true), view.getFloat32(offset + 4, true), view.getFloat32(offset + 8, true)];
+      offset += 12;
+      offset += 2; // attribute byte count
+      rawTris.push([v0, v1, v2]);
+    }
+  } else {
+    const text = new TextDecoder('utf-8').decode(bytes);
+    const lines = text.split(/\r?\n/);
+    let tri = [];
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (line.startsWith('vertex')) {
+        const p = line.split(/\s+/);
+        if (p.length >= 4) {
+          const x = parseFloat(p[1]), y = parseFloat(p[2]), z = parseFloat(p[3]);
+          if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
+            tri.push([x, y, z]);
+            if (tri.length === 3) {
+              rawTris.push(tri);
+              tri = [];
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (!rawTris.length) return [];
+
+  // Weld coincident vertices (1e-4 precision) so faces share edges/verts cleanly
+  const verts = [];
+  const faces = [];
+  const vertMap = new Map();
+  const getVertIdx = (v) => {
+    const key = `${Math.round(v[0] * 1e4)},${Math.round(v[1] * 1e4)},${Math.round(v[2] * 1e4)}`;
+    let idx = vertMap.get(key);
+    if (idx === undefined) {
+      idx = verts.length;
+      vertMap.set(key, idx);
+      verts.push([v[0], v[1], v[2]]);
+    }
+    return idx;
+  };
+
+  for (const [a, b, c] of rawTris) {
+    const i0 = getVertIdx(a);
+    const i1 = getVertIdx(b);
+    const i2 = getVertIdx(c);
+    if (i0 !== i1 && i1 !== i2 && i2 !== i0) {
+      faces.push([i0, i1, i2]);
+    }
+  }
+
+  if (!faces.length) return [];
+
+  const cleanName = sanitizeName(name.replace(/\.stl$/i, ''), 'Imported_STL');
+  return [{
+    id: genIdFn ? genIdFn() : `part_stl_${Date.now()}`,
+    name: cleanName,
+    visible: true,
+    color: nextColorFn ? nextColorFn(colorStart) : 0x5b9bd5,
+    mirror: { enabled: false, axis: 'z' },
+    seams: [],
+    uv: null,
+    verts,
+    faces
+  }];
 }
 
 /**
