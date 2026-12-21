@@ -36,3 +36,14 @@ See the full user guide in **[docs/USER_GUIDE.md](docs/USER_GUIDE.md)** for step
 - `io.js` — `.smod` project serialization and Wavefront `.obj` import/export
 - `devlog.js` — Lightweight in-browser debug logger
 - `docs/USER_GUIDE.md` — Complete usage documentation
+
+## Third-Party Libraries & Attribution
+
+LOpo loads the following open-source libraries at runtime via CDN:
+
+- **[Three.js](https://threejs.org/)** (`three@0.160.0`, including `OrbitControls`) — 3D WebGL rendering and camera controls. Licensed under the **MIT License**.
+- **[Manifold](https://github.com/elalish/manifold)** (`manifold-3d@3.0.0`) — WebAssembly CSG boolean operations. Licensed under the **Apache License 2.0**.
+
+## License
+
+This project is licensed under the **MIT License** — see the [LICENSE](LICENSE) file for details.
