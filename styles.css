@@ -93,12 +93,15 @@ html, body {
 }
 
 .tool-btn {
+  display: inline-flex;
+  align-items: center;
   background: var(--panel-alt);
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 4px;
   padding: 4px 8px;
   font-size: 11px;
+  text-decoration: none;
   cursor: pointer;
   transition: background 0.12s, border-color 0.12s;
 }

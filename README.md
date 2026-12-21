@@ -51,3 +51,5 @@ LOpo loads the following open-source libraries at runtime via CDN:
 ## License
 
 This project is licensed under the **MIT License** — see the [LICENSE](LICENSE) file for details.
+
+Sean designed this project; the code was created by Gemini Neon using [Mneme](https://github.com/flyersean/Mneme).
