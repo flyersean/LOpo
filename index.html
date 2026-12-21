@@ -1,0 +1,463 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FoamCAD Modeler — Slider-Based 3D Polygon &amp; CSG Modeler</title>
+  <link rel="stylesheet" href="styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/",
+        "manifold-3d": "https://cdn.jsdelivr.net/npm/manifold-3d@3.0.0/manifold.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="app">
+    <!-- Top Toolbar -->
+    <header id="topbar">
+      <div class="brand">
+        <span class="brand-icon">⬡</span>
+        <span class="brand-name">SliderModeler</span>
+        <span class="brand-tag">Manifold + Polygon Modeler</span>
+      </div>
+
+      <div class="tool-group" id="select-modes">
+        <button class="tool-btn active" data-mode="object" title="Object / Group Mode (1)">Object</button>
+        <button class="tool-btn" data-mode="face" title="Face Mode (2)">Face</button>
+        <button class="tool-btn" data-mode="edge" title="Edge / Line Mode (3) — Alt+Click for Edge Loop">Edge</button>
+        <button class="tool-btn" id="btn-select-loop" title="Select full edge loop from selected edge (Alt+Click edge)">⟳ Loop</button>
+        <button class="tool-btn" id="btn-fill-face" title="Create face from 3+ selected edges — triangulates n-gons automatically (F)">◪ Fill</button>
+        <button class="tool-btn" data-mode="vertex" title="Vertex Mode (4)">Vertex</button>
+        <button class="tool-btn" data-mode="knife" title="Knife Tool — Click edges/faces to split them (K)">✂ Knife</button>
+        <button class="tool-btn" data-mode="line" title="Line Tool — Draw closed shape (L)">╱ Draw</button>
+        <button class="tool-btn" data-mode="paint" title="Paint Tool — Draw directly on the 3D model surface (P)">🖌 Paint</button>
+        <button class="tool-btn" data-mode="measure" title="Measure Tool — Click two points to measure distance & ΔX/ΔY/ΔZ (M)">📏 Measure</button>
+        <button class="tool-btn danger" id="btn-delete-sel" title="Delete selected Face, Edge/Loop, Vertex, or Object (Delete / Backspace)">✕ Delete</button>
+      </div>
+
+      <div class="sep"></div>
+
+      <div class="tool-group" id="snap-controls">
+        <label class="chk" title="Snap to Grid"><input type="checkbox" id="snap-grid" checked /> Grid</label>
+        <input type="number" id="grid-step" value="10" min="1" max="100" step="1" title="Grid step (mm)" />
+        <label class="chk" title="Snap to Face"><input type="checkbox" id="snap-face" checked /> Face</label>
+        <label class="chk" title="Snap to Vertex / Intersection"><input type="checkbox" id="snap-vert" checked /> Intersect</label>
+      </div>
+
+      <div class="sep"></div>
+
+      <div class="tool-group" id="camera-controls">
+        <button class="tool-btn" id="btn-proj-toggle" title="Switch to Orthographic projection (5) — parallax-free 1:1 view">→ Ortho</button>
+        <button class="tool-btn" data-cam="persp" title="Perspective 3D">3D</button>
+        <button class="tool-btn" data-cam="top" title="Top View (XZ)">Top</button>
+        <button class="tool-btn" data-cam="front" title="Front View (YZ)">Front</button>
+        <button class="tool-btn" data-cam="right" title="Side / Right View (XY)">Side</button>
+        <button class="tool-btn accent" id="btn-perp-face" title="Align camera perpendicular to selected face (N)">⊥ Face</button>
+        <button class="tool-btn" id="btn-solid-view" title="Toggle Solid Display Mode — clean shaded solid with main feature edges only (V)">◩ Solid</button>
+      </div>
+
+      <div class="sep"></div>
+
+      <div class="tool-group" id="file-controls">
+        <button class="tool-btn" id="btn-file-save" title="Save Project (.smod) — preserves parts, seams, UVs &amp; 3D drawing (Ctrl+S)">💾 Save</button>
+        <button class="tool-btn" id="btn-file-open" title="Open Project (.smod)">📂 Open</button>
+        <button class="tool-btn" id="btn-file-export-obj" title="Export 3D Model (.obj with UVs)">⬇ OBJ</button>
+        <button class="tool-btn" id="btn-file-import-obj" title="Import 3D Model (.obj with UVs)">⬆ OBJ</button>
+        <input type="file" id="file-open-input" accept=".smod,.json" style="display:none" />
+        <input type="file" id="file-import-obj-input" accept=".obj" style="display:none" />
+      </div>
+
+      <div class="sep"></div>
+
+      <div class="tool-group">
+        <button class="tool-btn" id="btn-undo" title="Undo (Ctrl+Z)">↶</button>
+        <button class="tool-btn" id="btn-redo" title="Redo (Ctrl+Y)">↷</button>
+        <button class="tool-btn" id="btn-theme-toggle" title="Toggle Light / Dark Theme">☀ Light</button>
+      </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <div id="workspace">
+      <!-- Left Panel: Primitives & Groups -->
+      <aside id="left-panel">
+        <section class="panel-sec">
+          <h3>Add Primitive / Shape</h3>
+          <div class="btn-grid">
+            <button class="prim-btn" data-prim="box">▭ Box</button>
+            <button class="prim-btn" data-prim="cylinder">⬭ Cylinder</button>
+            <button class="prim-btn" data-prim="wedge">◣ Wedge</button>
+            <button class="prim-btn" data-prim="cone">▲ Nose Cone</button>
+            <button class="prim-btn" data-prim="fuselage">✈ Fuselage</button>
+            <button class="prim-btn" data-prim="wing">▱ Wing</button>
+          </div>
+        </section>
+
+        <section class="panel-sec flex-grow">
+          <div class="sec-head">
+            <h3>Groups / Parts</h3>
+            <button class="mini-btn" id="btn-new-group" title="Combine selected or add empty">+ Combine</button>
+          </div>
+          <div id="group-list"></div>
+          <div class="btn-row">
+            <button class="mini-btn" id="btn-dup-group">Duplicate</button>
+            <button class="mini-btn" id="btn-ren-group">Rename</button>
+            <button class="mini-btn danger" id="btn-del-group">Delete</button>
+          </div>
+        </section>
+
+        <section class="panel-sec" id="sec-mirror">
+          <div class="sec-head">
+            <h3>Mirror Mode</h3>
+            <span class="op-pill" id="mirror-status"></span>
+          </div>
+          <div class="row-inline">
+            <label>Axis</label>
+            <select id="mirror-axis">
+              <option value="z">Z (Left/Right)</option>
+              <option value="x">X (Front/Back)</option>
+              <option value="y">Y (Top/Bottom)</option>
+            </select>
+            <button class="mini-btn accent" id="btn-start-mirror" title="Split model on axis and edit one half with live ghost mirror">Mirror</button>
+          </div>
+          <div class="btn-row">
+            <button class="mini-btn" id="btn-align-seam" disabled title="Snap selected verts/edges/faces (or open seam) back onto the symmetry line">Align Seam</button>
+            <button class="mini-btn ok" id="btn-apply-mirror" disabled title="Copy edited half and weld into one object">Apply</button>
+            <button class="mini-btn danger" id="btn-cancel-mirror" disabled title="Cancel mirror and restore pre-mirror mesh">Cancel</button>
+          </div>
+        </section>
+
+        <section class="panel-sec" id="sec-ref-images">
+          <div class="sec-head">
+            <h3>Reference Images</h3>
+            <span class="op-pill" id="ref-status"></span>
+          </div>
+          <input type="file" id="ref-file-input" accept="image/*" style="display:none" />
+          <div class="btn-row">
+            <button class="mini-btn accent" data-ref-orient="side" title="Drop a Side-view image onto the XY plane">+ Side</button>
+            <button class="mini-btn accent" data-ref-orient="top" title="Drop a Top-view image onto the XZ plane">+ Top</button>
+            <button class="mini-btn accent" data-ref-orient="front" title="Drop a Front-view image onto the YZ plane">+ Front</button>
+          </div>
+          <div id="ref-list"></div>
+          <div id="ref-controls" style="display:none; margin-top:6px;">
+            <div class="sl-row">
+              <label>Opacity</label>
+              <input type="range" id="ref-opacity" min="0.05" max="1" step="0.05" value="0.55" />
+              <input type="number" id="ref-opacity-num" min="0.05" max="1" step="0.05" value="0.55" />
+            </div>
+            <div class="sl-row" style="margin-top:4px;">
+              <label>Width</label>
+              <input type="range" id="ref-width" min="20" max="2000" step="1" value="300" />
+              <input type="number" id="ref-width-num" min="1" max="10000" step="1" value="300" />
+            </div>
+            <div class="ref-pos-grid">
+              <label class="axis-x">X <input type="number" id="ref-pos-x" step="1" value="0" /></label>
+              <label class="axis-y">Y <input type="number" id="ref-pos-y" step="1" value="0" /></label>
+              <label class="axis-z">Z <input type="number" id="ref-pos-z" step="1" value="0" /></label>
+            </div>
+            <div class="btn-row" style="margin-top:6px;">
+              <button class="mini-btn accent" id="btn-ref-calibrate" title="Click 2 points on the image and enter the real mm distance to scale 1:1">📏 2-Pt Scale</button>
+              <button class="mini-btn" id="btn-ref-view" title="Snap to this plane's Orthographic view">View</button>
+              <button class="mini-btn danger" id="btn-ref-delete" title="Remove selected reference image">Delete</button>
+            </div>
+            <div id="ref-calib-box" style="display:none; margin-top:6px; padding:6px; background:rgba(250,204,21,0.08); border:1px solid rgba(250,204,21,0.35); border-radius:4px;">
+              <div id="ref-calib-info" style="font-size:11px; color:#facc15; margin-bottom:4px;">Measured: —</div>
+              <div class="row-inline">
+                <label style="white-space:nowrap;">Real mm</label>
+                <input type="number" id="ref-calib-mm" min="0.1" step="0.1" style="width:72px;" />
+                <button class="mini-btn ok" id="btn-ref-calib-apply">Apply</button>
+                <button class="mini-btn danger" id="btn-ref-calib-cancel">✕</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </aside>
+
+      <!-- Center 3D Viewport -->
+      <main id="viewport-wrap">
+        <canvas id="viewport"></canvas>
+        <div id="hud-top">
+          <span id="status-text">Ready — Select an object, face, or vertex and use sliders on the right.</span>
+          <span id="proj-indicator" class="proj-badge">Perspective</span>
+        </div>
+        <div id="hud-bottom">
+          <span id="snap-indicator">Snap: Grid 10mm</span>
+          <span id="sel-indicator">Selection: None</span>
+        </div>
+      </main>
+
+      <!-- Right Panel: Slider Inspector -->
+      <aside id="right-panel">
+        <!-- Global Slider Resolution -->
+        <section class="panel-sec">
+          <div class="sec-head">
+            <h3>Slider Resolution</h3>
+            <span class="res-badge" id="res-badge">1mm</span>
+          </div>
+          <div class="res-pills" id="slider-res-group">
+            <button class="res-btn" data-res="coarse" title="Step 10mm, Range ±300mm">Coarse</button>
+            <button class="res-btn active" data-res="normal" title="Step 1mm, Range ±150mm">Normal</button>
+            <button class="res-btn" data-res="fine" title="Step 0.25mm, Range ±40mm">Fine</button>
+            <button class="res-btn" data-res="ultra" title="Step 0.1mm, Range ±15mm">Ultra</button>
+          </div>
+        </section>
+
+        <!-- Element Inspector & Measure Readout -->
+        <section class="panel-sec" id="sec-inspector">
+          <div class="sec-head">
+            <h3>Inspector (<span id="insp-kind">Object</span>)</h3>
+            <span class="op-pill" id="insp-badge"></span>
+          </div>
+          <div id="insp-body" class="insp-body"></div>
+        </section>
+
+        <!-- Transform Sliders -->
+        <section class="panel-sec" id="sec-transform">
+          <div class="sec-head">
+            <h3>Transform (<span id="xf-target">Object</span>)</h3>
+            <span class="op-pill" id="xf-status"></span>
+          </div>
+          <div class="slider-group">
+            <div class="sl-row">
+              <label class="axis-x">Move X</label>
+              <input type="range" id="sl-tx" min="-150" max="150" step="1" value="0" />
+              <input type="number" id="num-tx" value="0" step="1" />
+            </div>
+            <div class="sl-row">
+              <label class="axis-y">Move Y</label>
+              <input type="range" id="sl-ty" min="-150" max="150" step="1" value="0" />
+              <input type="number" id="num-ty" value="0" step="1" />
+            </div>
+            <div class="sl-row">
+              <label class="axis-z">Move Z</label>
+              <input type="range" id="sl-tz" min="-150" max="150" step="1" value="0" />
+              <input type="number" id="num-tz" value="0" step="1" />
+            </div>
+            <div class="sl-row">
+              <label>Scale All</label>
+              <input type="range" id="sl-sa" min="0.1" max="3" step="0.05" value="1" />
+              <input type="number" id="num-sa" value="1" step="0.05" />
+            </div>
+            <div class="sl-row">
+              <label class="axis-x">Scale X</label>
+              <input type="range" id="sl-sx" min="0.1" max="3" step="0.05" value="1" />
+              <input type="number" id="num-sx" value="1" step="0.05" />
+            </div>
+            <div class="sl-row">
+              <label class="axis-y">Scale Y</label>
+              <input type="range" id="sl-sy" min="0.1" max="3" step="0.05" value="1" />
+              <input type="number" id="num-sy" value="1" step="0.05" />
+            </div>
+            <div class="sl-row">
+              <label class="axis-z">Scale Z</label>
+              <input type="range" id="sl-sz" min="0.1" max="3" step="0.05" value="1" />
+              <input type="number" id="num-sz" value="1" step="0.05" />
+            </div>
+          </div>
+          <div class="btn-row">
+            <button class="mini-btn ok" id="btn-xf-commit" disabled>Apply</button>
+            <button class="mini-btn danger" id="btn-xf-reset" disabled>Cancel</button>
+          </div>
+        </section>
+
+        <!-- Rotate (Pivot + Axis + Live Preview) -->
+        <section class="panel-sec" id="sec-rotate">
+          <div class="sec-head">
+            <h3>Rotate</h3>
+            <span class="op-pill" id="rot-status"></span>
+          </div>
+          <div class="btn-row" style="margin-top:0; margin-bottom:6px;">
+            <button class="mini-btn" id="btn-rot-start">Rotate</button>
+            <button class="mini-btn" id="btn-rot-pick-pivot" disabled title="Click a point in the 3D view to set rotation pivot">Pick Pivot</button>
+            <button class="mini-btn" id="btn-rot-center-pivot" disabled title="Reset pivot to selection center">Center</button>
+          </div>
+          <div class="rot-pivot-readout" id="rot-pivot-text">Pivot: —</div>
+          <div class="axis-pills" id="rot-axis-group">
+            <button class="axis-btn axis-x" data-axis="x" disabled>X Axis</button>
+            <button class="axis-btn axis-y active" data-axis="y" disabled>Y Axis</button>
+            <button class="axis-btn axis-z" data-axis="z" disabled>Z Axis</button>
+          </div>
+          <div class="sl-row">
+            <label id="rot-angle-label" class="axis-y">Angle °</label>
+            <input type="range" id="sl-rot-angle" min="-180" max="180" step="1" value="0" disabled />
+            <input type="number" id="num-rot-angle" value="0" step="1" disabled />
+          </div>
+          <div class="btn-row">
+            <button class="mini-btn ok" id="btn-rot-apply" disabled>Apply</button>
+            <button class="mini-btn danger" id="btn-rot-cancel" disabled>Cancel</button>
+          </div>
+        </section>
+
+        <!-- Face Operations: Push/Pull, Extrude & Inset -->
+        <section class="panel-sec" id="sec-face-op">
+          <div class="sec-head">
+            <h3>Face: Push/Pull, Extrude &amp; Inset</h3>
+            <span class="op-pill" id="face-op-status"></span>
+          </div>
+          <div class="btn-row" style="margin-top:0; margin-bottom:6px;">
+            <button class="mini-btn" id="btn-pushpull">Push / Pull</button>
+            <button class="mini-btn" id="btn-extrude">Extrude</button>
+            <button class="mini-btn" id="btn-inset" title="Inset selected face inward with clean quad border">Inset</button>
+          </div>
+          <div class="sl-row">
+            <label>Distance</label>
+            <input type="range" id="sl-face-dist" min="-100" max="100" step="1" value="0" disabled />
+            <input type="number" id="num-face-dist" value="0" step="1" disabled />
+          </div>
+          <div class="btn-row">
+            <button class="mini-btn ok" id="btn-face-apply" disabled>Apply</button>
+            <button class="mini-btn danger" id="btn-face-cancel" disabled>Cancel</button>
+          </div>
+        </section>
+
+        <!-- Stamp Shape on Face (Servo / Rect / Polygon) -->
+        <section class="panel-sec" id="sec-stamp">
+          <div class="sec-head">
+            <h3>Stamp Shape on Face</h3>
+            <span class="op-pill" id="stamp-status"></span>
+          </div>
+          <div class="row-inline">
+            <label>Preset</label>
+            <select id="stamp-shape">
+              <option value="rect">Rectangle</option>
+              <option value="servo9g">9g Servo (23×12mm)</option>
+              <option value="ngon">Polygon / Circle</option>
+            </select>
+            <button class="mini-btn accent" id="btn-stamp-start" title="Stamp a reusable shape onto the selected face with clean topology">Stamp</button>
+          </div>
+          <div class="slider-group">
+            <div class="sl-row">
+              <label>Width</label>
+              <input type="range" id="sl-stamp-w" min="2" max="120" step="1" value="23" disabled />
+              <input type="number" id="num-stamp-w" value="23" min="1" step="1" disabled />
+            </div>
+            <div class="sl-row">
+              <label>Height</label>
+              <input type="range" id="sl-stamp-h" min="2" max="120" step="1" value="12" disabled />
+              <input type="number" id="num-stamp-h" value="12" min="1" step="1" disabled />
+            </div>
+            <div class="sl-row">
+              <label>Offset U</label>
+              <input type="range" id="sl-stamp-u" min="-80" max="80" step="1" value="0" disabled />
+              <input type="number" id="num-stamp-u" value="0" step="1" disabled />
+            </div>
+            <div class="sl-row">
+              <label>Offset V</label>
+              <input type="range" id="sl-stamp-v" min="-80" max="80" step="1" value="0" disabled />
+              <input type="number" id="num-stamp-v" value="0" step="1" disabled />
+            </div>
+            <div class="sl-row" id="stamp-sides-row" style="display:none;">
+              <label>Sides</label>
+              <input type="range" id="sl-stamp-sides" min="3" max="16" step="1" value="8" disabled />
+              <input type="number" id="num-stamp-sides" value="8" min="3" max="24" step="1" disabled />
+            </div>
+          </div>
+          <div class="btn-row">
+            <button class="mini-btn ok" id="btn-stamp-apply" disabled>Apply</button>
+            <button class="mini-btn danger" id="btn-stamp-cancel" disabled>Cancel</button>
+          </div>
+        </section>
+
+        <!-- Blender-style Loop Cut -->
+        <section class="panel-sec">
+          <h3>Loop Cut (Slice Plane)</h3>
+          <div class="row-inline">
+            <label>Axis</label>
+            <select id="loop-axis">
+              <option value="x">X (Length)</option>
+              <option value="y">Y (Height)</option>
+              <option value="z">Z (Width)</option>
+            </select>
+            <label class="chk"><input type="checkbox" id="loop-preview" /> Preview</label>
+          </div>
+          <div class="sl-row">
+            <label>Pos %</label>
+            <input type="range" id="sl-loop-pos" min="5" max="95" step="1" value="50" />
+            <input type="number" id="num-loop-pos" value="50" min="5" max="95" step="1" />
+          </div>
+          <div class="btn-row">
+            <button class="mini-btn ok" id="btn-apply-loop">Apply</button>
+            <button class="mini-btn danger" id="btn-cancel-loop">Cancel</button>
+          </div>
+        </section>
+
+        <!-- CSG Booleans (JSCAD) -->
+        <section class="panel-sec">
+          <h3>Booleans (JSCAD CSG)</h3>
+          <div class="row-inline">
+            <label>Tool</label>
+            <select id="bool-tool-select"></select>
+          </div>
+          <div class="btn-row">
+            <button class="mini-btn" id="btn-bool-union">Union</button>
+            <button class="mini-btn accent" id="btn-bool-sub">Subtract</button>
+            <button class="mini-btn" id="btn-bool-int">Intersect</button>
+          </div>
+        </section>
+
+        <!-- UV Map & Unwrap -->
+        <section class="panel-sec" id="sec-uv">
+          <div class="sec-head">
+            <h3>UV Map &amp; Unwrap</h3>
+            <span class="op-pill" id="uv-status"></span>
+          </div>
+          <div class="btn-row" style="margin-top:0;">
+            <button class="mini-btn" id="btn-uv-mark-seam" title="Mark selected edges as UV cut seams (Edge mode)">Mark Seam</button>
+            <button class="mini-btn" id="btn-uv-clear-seam" title="Clear seams on selected edges (or all seams if none selected)">Clear Seam</button>
+            <button class="mini-btn" id="btn-uv-auto-seam" title="Auto-mark seams on sharp edges (&gt;55°)">Auto Seams</button>
+          </div>
+          <div class="btn-row">
+            <button class="mini-btn accent" id="btn-uv-unwrap" title="Unwrap active part into 1:1 mm UV islands">Unwrap UV</button>
+            <button class="mini-btn" id="btn-uv-checker" title="Apply UV checker map to 3D model">Checker</button>
+            <button class="mini-btn" id="btn-uv-tex-load" title="Apply a custom image texture to the 3D model using its UV map">Texture</button>
+          </div>
+          <div class="paint-bar">
+            <button class="mini-btn" id="btn-uv-paint-mode" title="Draw directly on the 3D model (P)">🖌 Paint</button>
+            <input type="color" id="paint-color" value="#ef4444" title="Brush color" />
+            <input type="range" id="paint-size" min="2" max="48" value="10" title="Brush size" />
+            <button class="mini-btn" id="btn-paint-eraser" title="Toggle Eraser">Eraser</button>
+            <button class="mini-btn danger" id="btn-paint-clear" title="Clear all 3D paint on active part">Clear</button>
+          </div>
+          <div class="btn-row">
+            <button class="mini-btn ok" id="btn-uv-export-svg" title="Export 1:1 mm SVG pattern (cuts + dashed creases)">SVG</button>
+            <button class="mini-btn ok" id="btn-uv-export-png" title="Export unwrapped UV map as PNG">PNG Map</button>
+            <button class="mini-btn accent" id="btn-uv-export-png-draw" title="Export unwrapped UV map with 3D drawing as PNG">PNG +Draw</button>
+          </div>
+          <input type="file" id="uv-tex-input" accept="image/*" style="display:none" />
+          <canvas id="uv-preview" width="236" height="170"></canvas>
+          <div id="uv-info" class="hint" style="margin-top:4px;">Select edges to mark seams, then click Unwrap UV.</div>
+        </section>
+
+        <!-- Knife Tool Controls -->
+        <section class="panel-sec" id="knife-tool-sec">
+          <div class="sec-head">
+            <h3>Knife Tool (Split Face)</h3>
+            <span class="op-pill" id="knife-status"></span>
+          </div>
+          <p class="hint">Click an edge or vertex, then across a face to another edge/vertex. Press Enter or Apply to cut.</p>
+          <div class="btn-row">
+            <button class="mini-btn ok" id="btn-knife-apply" disabled>Apply Cut</button>
+            <button class="mini-btn" id="btn-knife-undo" disabled>Undo Pt</button>
+            <button class="mini-btn danger" id="btn-knife-cancel" disabled>Cancel</button>
+          </div>
+        </section>
+
+        <!-- Line Tool Controls -->
+        <section class="panel-sec" id="line-tool-sec">
+          <h3>Line Tool (2D/3D Shape)</h3>
+          <p class="hint">Click in viewport to place points. Click near the first point (or press Close) to create a face.</p>
+          <div class="btn-row">
+            <button class="mini-btn accent" id="btn-line-close">Close Shape</button>
+            <button class="mini-btn danger" id="btn-line-clear">Cancel</button>
+          </div>
+        </section>
+      </aside>
+    </div>
+  </div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
