@@ -111,7 +111,13 @@ In **Face** mode, select a face and choose:
 - **Inset**: Creates a clean quad border inside the selected face.
 
 ### Stamp Shape on Face
-In **Face** mode, select a face, pick a preset (`Rectangle`, `9g Servo (23×12mm)`, or `Polygon / Circle`), adjust dimensions/offset, and click **Stamp** to imprint clean topology directly onto the face (ready for Push/Pull or Extrude).
+In **Face** mode, select a face, pick a preset (`Rectangle`, `9g Servo (23×12mm)`, `Polygon / Circle`, or any saved custom stamp), adjust **Width**, **Height**, and **Offset U / V**, and click **Apply** to imprint clean topology directly onto the face (ready for Push/Pull or Extrude).
+
+#### Creating a Custom Stamp (Top View → `★ Save as Stamp`)
+1. Switch to **Top** view and use **╱ Draw (`L`)** to draw a closed 2D shape (3+ points). Edit vertices or edges if needed while keeping it a flat single-face 2D object.
+2. With that 2D shape selected in **Groups / Parts**, click **`★ Save as Stamp`** (this button appears automatically only for flat 2D single-face shapes drawn from Top View).
+3. Enter a name for the stamp and click **OK**. Its normalized 2D outline and default `width × height` (mm) are saved locally and added to the **Stamp Shape on Face → Preset** dropdown.
+4. Switch to **Face (`2`)** mode, select a target face on any 3D part, pick your custom stamp from the **Preset** dropdown, adjust size/offset as needed, and click **Apply**.
 
 ### Mirror Mode
 1. Select a part and choose an axis (`Z`, `X`, or `Y`) in **Mirror Mode**.
