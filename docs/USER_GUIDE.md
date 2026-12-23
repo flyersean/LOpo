@@ -164,7 +164,7 @@ Switch to **📏 Measure** (`M`) and click any two points in the scene to read t
 
 Access all file operations from the **File ▾** menu in the top toolbar:
 
-- **💾 Save (`Ctrl+S`) / 📂 Open (`.smod`)**: Native lossless project format. Preserves all parts, per-part colors, exact quads/n-gons, loose reference edges/points, marked UV seams, unwrapped UVs, mirror state, and 3D painted drawings.
+- **💾 Save (`Ctrl+S`) / 📂 Open (`.smod`)**: Native lossless project format. Preserves all parts, per-part colors, exact quads/n-gons, loose reference edges/points, marked UV seams, unwrapped UVs, mirror state, 3D painted drawings, and saved **custom stamps** (restored into your local stamp library on Open).
 - **⬇ Export / ⬆ Import OBJ (`.obj`)**: Standard Wavefront OBJ format. Preserves separate named parts (`o`), quads/n-gons, and UV coordinates (`vt` / `f v/vt`) for round-tripping with Blender, CAD tools, or slicers.
 - **⬇ Export / ⬆ Import STL (`.stl`)**: Binary STL export and binary/ASCII STL import for 3D printing and CAD workflows.
 

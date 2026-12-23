@@ -401,9 +401,9 @@ export function importPartsFromOBJ(objText, { genIdFn, nextColorFn, colorStart =
 }
 
 /**
- * Serialize full SliderModeler project (.smod JSON) including parts, seams, UVs, and 3D paint layers.
+ * Serialize full SliderModeler project (.smod JSON) including parts, seams, UVs, 3D paint layers, and custom stamps.
  */
-export function serializeProject(state) {
+export function serializeProject(state, { customStamps = [] } = {}) {
   const paintLayers = {};
   if (state.uvPaintLayers) {
     for (const [partId, layer] of state.uvPaintLayers.entries()) {
@@ -416,6 +416,18 @@ export function serializeProject(state) {
       }
     }
   }
+
+  const normalizedStamps = Array.isArray(customStamps)
+    ? customStamps
+        .filter(s => s && typeof s === 'object' && Array.isArray(s.points) && s.points.length >= 3)
+        .map(s => ({
+          id: String(s.id || `stamp_${Date.now()}`),
+          name: String(s.name || 'Custom Stamp'),
+          width: Number(s.width) || 20,
+          height: Number(s.height) || 20,
+          points: s.points.map(pt => [Number(pt[0]) || 0, Number(pt[1]) || 0])
+        }))
+    : [];
 
   const payload = {
     format: 'slidermodeler',
@@ -436,7 +448,8 @@ export function serializeProject(state) {
       verts: p.verts.map(v => [v[0], v[1], v[2]]),
       faces: p.faces.map(f => [...f])
     })),
-    paintLayers
+    paintLayers,
+    customStamps: normalizedStamps
   };
 
   return JSON.stringify(payload, null, 2);
@@ -465,10 +478,23 @@ export function deserializeProject(jsonText) {
     faces: Array.isArray(p.faces) ? p.faces.map(f => f.map(Number)) : []
   }));
 
+  const customStamps = Array.isArray(data.customStamps)
+    ? data.customStamps
+        .filter(s => s && typeof s === 'object' && Array.isArray(s.points) && s.points.length >= 3)
+        .map((s, idx) => ({
+          id: String(s.id || `stamp_load_${Date.now()}_${idx}`),
+          name: String(s.name || `Stamp ${idx + 1}`),
+          width: Number(s.width) || 20,
+          height: Number(s.height) || 20,
+          points: s.points.map(pt => [Number(pt[0]) || 0, Number(pt[1]) || 0])
+        }))
+    : [];
+
   return {
     parts,
     activePartId: data.activePartId || (parts[0]?.id ?? null),
     paintLayers: data.paintLayers && typeof data.paintLayers === 'object' ? data.paintLayers : {},
+    customStamps,
     uvViewMode: data.uvViewMode || 'none',
     projection: data.projection === 'ortho' ? 'ortho' : 'persp',
     displayMode: data.displayMode === 'solid' ? 'solid' : 'edit'

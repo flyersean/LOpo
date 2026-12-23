@@ -4306,7 +4306,8 @@ async function saveProjectFile() {
     setStatus('Nothing to save — add a part first.');
     return;
   }
-  const json = serializeProject(state);
+  const stamps = loadCustomStamps();
+  const json = serializeProject(state, { customStamps: stamps });
   const blob = new Blob([json], { type: 'application/json' });
   const baseName = (getActivePart()?.name || 'model').replace(/[^a-z0-9_-]+/gi, '_');
   const res = await saveBlobWithDialog(
@@ -4319,7 +4320,8 @@ async function saveProjectFile() {
   if (res === 'cancelled') {
     setStatus('Project save cancelled.');
   } else {
-    setStatus(`Saved project "${baseName}.smod" (${state.parts.length} part${state.parts.length === 1 ? '' : 's'}).`);
+    const stampNote = stamps.length ? `, ${stamps.length} custom stamp${stamps.length === 1 ? '' : 's'}` : '';
+    setStatus(`Saved project "${baseName}.smod" (${state.parts.length} part${state.parts.length === 1 ? '' : 's'}${stampNote}).`);
   }
 }
 
@@ -4367,8 +4369,23 @@ async function openProjectText(text, filename = 'project.smod') {
     })));
   }
 
+  // Restore embedded custom stamps (merge by id so existing local stamps are preserved)
+  let restoredStamps = 0;
+  if (Array.isArray(loaded.customStamps) && loaded.customStamps.length) {
+    const existing = loadCustomStamps();
+    const byId = new Map(existing.map(s => [s.id, s]));
+    for (const st of loaded.customStamps) {
+      byId.set(st.id, st);
+      restoredStamps++;
+    }
+    saveCustomStamps([...byId.values()]);
+    populateCustomStampOptions();
+    renderStampsModalList();
+  }
+
   rebuildAll();
-  setStatus(`Opened "${filename}" (${state.parts.length} part${state.parts.length === 1 ? '' : 's'}).`);
+  const stampNote = restoredStamps ? `, ${restoredStamps} custom stamp${restoredStamps === 1 ? '' : 's'}` : '';
+  setStatus(`Opened "${filename}" (${state.parts.length} part${state.parts.length === 1 ? '' : 's'}${stampNote}).`);
 }
 
 async function exportOBJFile() {
