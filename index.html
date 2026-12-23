@@ -36,6 +36,8 @@
           <div class="dropdown-sep"></div>
           <button class="dropdown-item" id="btn-file-export-stl" title="Export 3D Model (.stl binary)">⬇ Export STL (.stl)</button>
           <button class="dropdown-item" id="btn-file-import-stl" title="Import 3D Model (.stl binary or ASCII)">⬆ Import STL (.stl)</button>
+          <div class="dropdown-sep"></div>
+          <button class="dropdown-item" id="btn-file-manage-stamps" title="View, rename, or delete saved custom Stamps">★ Manage Stamps…</button>
         </div>
         <input type="file" id="file-open-input" accept=".smod,.json" style="display:none" />
         <input type="file" id="file-import-obj-input" accept=".obj" style="display:none" />
@@ -483,6 +485,17 @@
       <div class="modal-actions">
         <button class="mini-btn" id="prompt-cancel">Cancel</button>
         <button class="mini-btn ok" id="prompt-ok">OK</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Stamp Management Modal -->
+  <div id="stamps-modal" class="modal-backdrop" style="display:none;">
+    <div class="modal-box stamps-modal-box">
+      <h4>Saved Custom Stamps</h4>
+      <div id="stamps-list" class="stamps-list"></div>
+      <div class="modal-actions">
+        <button class="mini-btn" id="stamps-close">Close</button>
       </div>
     </div>
   </div>

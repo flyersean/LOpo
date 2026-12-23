@@ -2149,6 +2149,72 @@ function getCustomStampByPreset(preset) {
   return loadCustomStamps().find(s => s.id === id) || null;
 }
 
+function renderStampsModalList() {
+  const listEl = document.getElementById('stamps-list');
+  if (!listEl) return;
+  const stamps = loadCustomStamps();
+  listEl.innerHTML = '';
+  if (!stamps.length) {
+    const empty = document.createElement('div');
+    empty.className = 'stamps-empty';
+    empty.textContent = 'No saved custom stamps yet. Draw a 2D shape in Top View and click ★ Save as Stamp in Groups / Parts.';
+    listEl.appendChild(empty);
+    return;
+  }
+  for (const st of stamps) {
+    const row = document.createElement('div');
+    row.className = 'stamp-row';
+    const info = document.createElement('div');
+    info.className = 'stamp-row-info';
+    const nameEl = document.createElement('span');
+    nameEl.className = 'stamp-row-name';
+    nameEl.textContent = `★ ${st.name}`;
+    const metaEl = document.createElement('span');
+    metaEl.className = 'stamp-row-meta';
+    metaEl.textContent = `${st.width} × ${st.height} mm · ${(st.points?.length || 0)} pts`;
+    info.appendChild(nameEl);
+    info.appendChild(metaEl);
+
+    const delBtn = document.createElement('button');
+    delBtn.className = 'mini-btn danger';
+    delBtn.textContent = 'Delete';
+    delBtn.title = `Delete stamp "${st.name}"`;
+    delBtn.addEventListener('click', () => {
+      const next = loadCustomStamps().filter(s => s.id !== st.id);
+      saveCustomStamps(next);
+      const wasSelected = selStampShape.value === 'custom:' + st.id;
+      populateCustomStampOptions(wasSelected ? 'rect' : null);
+      if (wasSelected && state.stampOp) {
+        state.stampOp.shape = selStampShape.value;
+        updateStampPreview();
+      }
+      renderStampsModalList();
+      setStatus(`Deleted custom stamp "${st.name}".`);
+    });
+
+    row.appendChild(info);
+    row.appendChild(delBtn);
+    listEl.appendChild(row);
+  }
+}
+
+function openStampsModal() {
+  const modal = document.getElementById('stamps-modal');
+  if (!modal) return;
+  renderStampsModalList();
+  modal.style.display = 'flex';
+}
+
+function closeStampsModal() {
+  const modal = document.getElementById('stamps-modal');
+  if (modal) modal.style.display = 'none';
+}
+
+document.getElementById('stamps-close')?.addEventListener('click', closeStampsModal);
+document.getElementById('stamps-modal')?.addEventListener('click', (e) => {
+  if (e.target.id === 'stamps-modal') closeStampsModal();
+});
+
 function syncStampUI() {
   const op = state.stampOp;
   const active = !!op;
@@ -4489,6 +4555,7 @@ window.addEventListener('keydown', (e) => {
 document.getElementById('btn-file-save')?.addEventListener('click', () => { closeFileMenu(); saveProjectFile(); });
 document.getElementById('btn-file-export-obj')?.addEventListener('click', () => { closeFileMenu(); exportOBJFile(); });
 document.getElementById('btn-file-export-stl')?.addEventListener('click', () => { closeFileMenu(); exportSTLFile(); });
+document.getElementById('btn-file-manage-stamps')?.addEventListener('click', () => { closeFileMenu(); openStampsModal(); });
 
 document.getElementById('btn-file-open')?.addEventListener('click', () => {
   closeFileMenu();

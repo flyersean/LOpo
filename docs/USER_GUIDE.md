@@ -119,6 +119,9 @@ In **Face** mode, select a face, pick a preset (`Rectangle`, `9g Servo (23×12mm
 3. Enter a name for the stamp and click **OK**. Its normalized 2D outline and default `width × height` (mm) are saved locally and added to the **Stamp Shape on Face → Preset** dropdown.
 4. Switch to **Face (`2`)** mode, select a target face on any 3D part, pick your custom stamp from the **Preset** dropdown, adjust size/offset as needed, and click **Apply**.
 
+#### Managing / Deleting Saved Stamps (`File → ★ Manage Stamps…`)
+Open **File ▾ → ★ Manage Stamps…** to view all locally saved custom stamps (with their default dimensions and point counts) and click **Delete** next to any stamp to remove it.
+
 ### Mirror Mode
 1. Select a part and choose an axis (`Z`, `X`, or `Y`) in **Mirror Mode**.
 2. Click **Mirror** to split the model and edit one half with a live ghost reflection.

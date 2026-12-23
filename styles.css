@@ -715,3 +715,48 @@ html[data-theme="light"] .insp-val.hi {
   justify-content: flex-end;
   gap: 6px;
 }
+
+.stamps-modal-box {
+  width: 340px;
+  max-height: 70vh;
+}
+.stamps-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+.stamp-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-size: 12px;
+}
+.stamp-row-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.stamp-row-name {
+  color: var(--text);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.stamp-row-meta {
+  color: var(--muted, #94a3b8);
+  font-size: 11px;
+}
+.stamps-empty {
+  color: var(--muted, #94a3b8);
+  font-size: 12px;
+  padding: 12px 4px;
+  text-align: center;
+}
