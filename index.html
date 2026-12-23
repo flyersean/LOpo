@@ -48,7 +48,8 @@
         <button class="tool-btn" data-mode="edge" title="Edge / Line Mode (3) — Alt+Click for Edge Loop">Edge</button>
         <button class="tool-btn" id="btn-select-loop" title="Select full edge loop from selected edge (Alt+Click edge)">⟳ Loop</button>
         <button class="tool-btn" id="btn-fill-face" title="Create face from 3+ selected edges — triangulates n-gons automatically (F)">◪ Fill</button>
-        <button class="tool-btn" data-mode="vertex" title="Vertex Mode (4)">Vertex</button>
+        <button class="tool-btn" data-mode="vertex" title="Vertex Mode (4) — Shift+Click objects &amp; verts to Align">Vertex</button>
+        <button class="tool-btn" id="btn-align-verts" title="Align vertices — moves other selected objects to the last-selected (green) vertex, or merges vertices within a single object">⌖ Align</button>
         <button class="tool-btn" data-mode="knife" title="Knife Tool — Click edges/faces to split them (K)">✂ Knife</button>
         <button class="tool-btn" data-mode="line" title="Line Tool — Draw closed shape (L)">╱ Draw</button>
         <button class="tool-btn" data-mode="paint" title="Paint Tool — Draw directly on the 3D model surface (P)">🖌 Paint</button>
@@ -63,6 +64,7 @@
         <input type="number" id="grid-step" value="10" min="1" max="100" step="1" title="Grid step (mm)" />
         <label class="chk" title="Snap to Face"><input type="checkbox" id="snap-face" checked /> Face</label>
         <label class="chk" title="Snap to Vertex / Intersection"><input type="checkbox" id="snap-vert" checked /> Intersect</label>
+        <label class="chk" title="Snap to Edge Midpoint"><input type="checkbox" id="snap-mid" checked /> Midpoint</label>
       </div>
 
       <div class="sep"></div>
@@ -75,6 +77,7 @@
         <button class="tool-btn" data-cam="right" title="Side / Right View (XY)">Side</button>
         <button class="tool-btn accent" id="btn-perp-face" title="Align camera perpendicular to selected face (N)">⊥ Face</button>
         <button class="tool-btn" id="btn-solid-view" title="Toggle Solid Display Mode — clean shaded solid with main feature edges only (V)">◩ Solid</button>
+        <button class="tool-btn" id="btn-xray-view" title="Toggle X-Ray Mode — see and select faces inside other objects (X)">◫ X-Ray</button>
       </div>
 
       <div class="sep"></div>
@@ -107,13 +110,19 @@
         <section class="panel-sec flex-grow">
           <div class="sec-head">
             <h3>Groups / Parts</h3>
-            <button class="mini-btn" id="btn-new-group" title="Combine selected or add empty">+ Combine</button>
+            <div class="sec-head-btns">
+              <button class="mini-btn" id="btn-new-group" title="Combine selected parts (or all visible parts if fewer than 2 selected)">+ Combine</button>
+              <button class="mini-btn" id="btn-split-group" title="Split selected faces, edges, or vertices into a new group">✂ Split</button>
+            </div>
           </div>
           <div id="group-list"></div>
           <div class="btn-row">
             <button class="mini-btn" id="btn-dup-group">Duplicate</button>
             <button class="mini-btn" id="btn-ren-group">Rename</button>
             <button class="mini-btn danger" id="btn-del-group">Delete</button>
+          </div>
+          <div class="btn-row" id="stamp-save-row" style="display:none; margin-top:4px;">
+            <button class="mini-btn accent" id="btn-save-stamp" style="width:100%" title="Save this 2D Top-View shape as a reusable custom Stamp preset">★ Save as Stamp</button>
           </div>
         </section>
 
@@ -463,6 +472,18 @@
           </div>
         </section>
       </aside>
+    </div>
+  </div>
+
+  <!-- In-app Prompt Modal (works inside sandboxed iframes where window.prompt is blocked) -->
+  <div id="prompt-modal" class="modal-backdrop" style="display:none;">
+    <div class="modal-box">
+      <h4 id="prompt-title">Enter name</h4>
+      <input type="text" id="prompt-input" autocomplete="off" />
+      <div class="modal-actions">
+        <button class="mini-btn" id="prompt-cancel">Cancel</button>
+        <button class="mini-btn ok" id="prompt-ok">OK</button>
+      </div>
     </div>
   </div>
 

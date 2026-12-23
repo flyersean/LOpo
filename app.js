@@ -4,6 +4,7 @@ import {
   genId,
   nextColor,
   clonePart,
+  weldVertices,
   computeFaceNormal,
   computeFaceCenter,
   computeFaceNonPlanarity,
@@ -32,6 +33,7 @@ import {
   clampPartToMirrorSide,
   alignToMirrorPlane,
   combineParts,
+  splitSelectionToPart,
   booleanOp,
   fillFaceFromEdges
 } from './engine.js';
@@ -57,10 +59,12 @@ import {
 const state = {
   parts: [],
   activePartId: null,
+  selectedPartIds: new Set(),
   mode: 'object', // 'object' | 'face' | 'edge' | 'vertex' | 'line'
   selectedFaces: new Set(),
   selectedEdges: new Set(),
   selectedVerts: new Set(),
+  alignVertPicks: [], // ordered [{ partId, vertIdx }] for cross-object vertex alignment (last = target)
   xfBasePart: null, // snapshot before slider drag
   xf: { tx: 0, ty: 0, tz: 0, sa: 1, sx: 1, sy: 1, sz: 1 },
   faceOp: null, // { type: 'pushpull' | 'extrude' | 'inset', basePart, partId, faces: [], dist: 0 }
@@ -69,6 +73,7 @@ const state = {
   rotOp: null, // { partId, basePart, mode, sel: [], pivot: [x,y,z], axis: 'y', angle: 0, pickingPivot: false }
   sliderRes: 'normal',
   displayMode: 'edit', // 'edit' | 'solid'
+  xray: false,
   uvViewMode: 'none', // 'none' | 'checker' | 'texture' | 'paint'
   uvCustomTextures: new Map(), // partId -> THREE.Texture
   uvPaintLayers: new Map(), // partId -> { paintCanvas, paintCtx, meshCanvas, meshCtx, tex }
@@ -235,9 +240,9 @@ scene.add(meshGroup);
 const overlayGroup = new THREE.Group();
 scene.add(overlayGroup);
 
-// Snap cursor sphere
+// Snap cursor sphere (unit radius, scaled to constant screen size in animate())
 const snapMarker = new THREE.Mesh(
-  new THREE.SphereGeometry(3.2, 12, 12),
+  new THREE.SphereGeometry(1, 12, 12),
   new THREE.MeshBasicMaterial({ color: 0xfacc15, depthTest: false })
 );
 snapMarker.renderOrder = 999;
@@ -269,10 +274,54 @@ const mouseNDC = new THREE.Vector2();
 let pickMeshes = []; // { mesh, partId, triToFace }
 let edgePickMeshes = []; // { mesh, partId, edgeKey }
 let vertPickMeshes = []; // { mesh, partId, vertIdx }
+let screenSizedMarkers = []; // { mesh, px } - scaled every frame to constant screen pixel radius
+let cachedIntersections = null; // lazily computed edge-face intersection points [[x,y,z], ...]
+
+const UNIT_SPHERE_GEO = new THREE.SphereGeometry(1, 10, 10);
+const UNIT_HIT_SPHERE_GEO = new THREE.SphereGeometry(1, 8, 8);
+
+function getWorldUnitsPerPixel(worldPos) {
+  const h = Math.max(canvas.clientHeight || 600, 1);
+  if (camera.isPerspectiveCamera) {
+    const dist = camera.position.distanceTo(worldPos);
+    const tanHalf = Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5));
+    return (2 * dist * tanHalf) / h;
+  }
+  return (camera.top - camera.bottom) / (Math.max(camera.zoom, 0.01) * h);
+}
+
+function updateScreenSizedMarkers() {
+  for (let i = 0; i < screenSizedMarkers.length; i++) {
+    const entry = screenSizedMarkers[i];
+    const r = Math.max(0.05, getWorldUnitsPerPixel(entry.mesh.position) * entry.px);
+    entry.mesh.scale.setScalar(r);
+  }
+  if (snapMarker.visible) {
+    const r = Math.max(0.05, getWorldUnitsPerPixel(snapMarker.position) * 4.5);
+    snapMarker.scale.setScalar(r);
+  }
+}
 
 // ---------- Helpers ----------
 function getActivePart() {
   return state.parts.find(p => p.id === state.activePartId) || null;
+}
+
+function getSelectedParts() {
+  const ids = new Set(state.selectedPartIds);
+  if (state.activePartId) ids.add(state.activePartId);
+  return state.parts.filter(p => ids.has(p.id));
+}
+
+function isPartSelected(partId) {
+  return partId === state.activePartId || state.selectedPartIds.has(partId);
+}
+
+function syncActiveSelectedVerts() {
+  state.selectedVerts.clear();
+  for (const pk of state.alignVertPicks) {
+    if (pk.partId === state.activePartId) state.selectedVerts.add(pk.vertIdx);
+  }
 }
 
 function setStatus(msg) {
@@ -305,9 +354,11 @@ function restoreSnapshot(json) {
   const snap = JSON.parse(json);
   state.parts = snap.parts;
   state.activePartId = snap.activePartId;
+  state.selectedPartIds = new Set(snap.activePartId ? [snap.activePartId] : []);
   state.selectedFaces.clear();
   state.selectedEdges.clear();
   state.selectedVerts.clear();
+  state.alignVertPicks = [];
   if (state.rotOp) cancelRotOp(true);
   if (state.faceOp) cancelFaceOp(true);
   resetTransformSliders();
@@ -429,6 +480,8 @@ function rebuildScene() {
   pickMeshes = [];
   edgePickMeshes = [];
   vertPickMeshes = [];
+  screenSizedMarkers = [];
+  cachedIntersections = null;
 
   for (const part of state.parts) {
     if (!part.visible) continue;
@@ -456,6 +509,9 @@ function rebuildScene() {
       roughness: isSolid ? 0.48 : 0.55,
       metalness: isSolid ? 0.12 : 0.08,
       side: THREE.DoubleSide,
+      transparent: state.xray,
+      opacity: state.xray ? (isActive ? 0.6 : 0.2) : 1.0,
+      depthWrite: !state.xray,
       polygonOffset: true,
       polygonOffsetFactor: 1,
       polygonOffsetUnits: 1,
@@ -486,7 +542,8 @@ function rebuildScene() {
       }
     }
 
-    if (isSolid) {
+    const isWireOnly = part.faces.length === 0 || part.faces.every(f => f.length < 3);
+    if (isSolid && !isWireOnly) {
       // Main feature edges only (creases > 22°), hiding internal/coplanar mesh edges
       const featGeo = new THREE.EdgesGeometry(geo, 22);
       const featEdges = new THREE.LineSegments(
@@ -495,8 +552,23 @@ function rebuildScene() {
       );
       meshGroup.add(featEdges);
     } else {
-      const edges = buildEdgeLines(part, isActive ? 0x93c5fd : 0x1e293b);
+      const edgeColor = isActive ? 0x93c5fd : (isPartSelected(part.id) ? 0x38bdf8 : (isWireOnly ? 0x34d399 : 0x1e293b));
+      const edges = buildEdgeLines(part, edgeColor);
       meshGroup.add(edges);
+    }
+
+    // Always render visible markers for standalone reference points (0 faces) so they can be seen & snapped to in any mode
+    if (part.faces.length === 0 && part.verts.length > 0 && !(isPartSelected(part.id) && state.mode === 'vertex')) {
+      const ptColor = isActive ? 0xf59e0b : (isPartSelected(part.id) ? 0x38bdf8 : 0x34d399);
+      for (const v of part.verts) {
+        const pm = new THREE.Mesh(
+          UNIT_SPHERE_GEO,
+          new THREE.MeshBasicMaterial({ color: ptColor })
+        );
+        pm.position.set(v[0], v[1], v[2]);
+        overlayGroup.add(pm);
+        screenSizedMarkers.push({ mesh: pm, px: isActive ? 5 : 4 });
+      }
     }
 
     // Ghost mirrored half (lighter, semi-transparent, non-selectable)
@@ -623,10 +695,11 @@ function rebuildScene() {
       }
     }
 
-    // Show selectable edges in edge mode
+    // Show selectable edges in edge mode (slim visual cylinder + larger invisible hit-box for easy picking)
     if (isActive && state.mode === 'edge') {
       const seen = new Set();
       const upVec = new THREE.Vector3(0, 1, 0);
+      const edgeHitMat = new THREE.MeshBasicMaterial({ visible: false });
       for (const f of part.faces) {
         for (let i = 0; i < f.length; i++) {
           const a = f[i], b = f[(i + 1) % f.length];
@@ -638,76 +711,94 @@ function rebuildScene() {
           const dir = new THREE.Vector3().subVectors(vb, va);
           const len = dir.length();
           if (len < 1e-4) continue;
+          const mid = new THREE.Vector3().copy(va).add(vb).multiplyScalar(0.5);
+          const quat = new THREE.Quaternion().setFromUnitVectors(upVec, dir.normalize());
           const selected = state.selectedEdges.has(key);
           const cyl = new THREE.Mesh(
             new THREE.CylinderGeometry(selected ? 0.45 : 0.22, selected ? 0.45 : 0.22, len, 6),
             new THREE.MeshBasicMaterial({ color: selected ? 0xf59e0b : 0x38bdf8, depthTest: !selected })
           );
-          cyl.position.copy(va).add(vb).multiplyScalar(0.5);
-          cyl.quaternion.setFromUnitVectors(upVec, dir.normalize());
+          cyl.position.copy(mid);
+          cyl.quaternion.copy(quat);
           if (selected) cyl.renderOrder = 998;
           overlayGroup.add(cyl);
-          edgePickMeshes.push({ mesh: cyl, partId: part.id, edgeKey: key });
+
+          const hitCyl = new THREE.Mesh(
+            new THREE.CylinderGeometry(1.8, 1.8, len, 6),
+            edgeHitMat
+          );
+          hitCyl.position.copy(mid);
+          hitCyl.quaternion.copy(quat);
+          overlayGroup.add(hitCyl);
+          edgePickMeshes.push({ mesh: hitCyl, partId: part.id, edgeKey: key });
         }
       }
     }
 
-    // Show vertices in vertex mode (small visual dot + larger invisible hit-box for easy picking)
-    if (isActive && state.mode === 'vertex') {
-      const vertGeo = new THREE.SphereGeometry(0.65, 10, 10);
-      const vertSelGeo = new THREE.SphereGeometry(0.95, 10, 10);
-      const vertHitGeo = new THREE.SphereGeometry(2.2, 8, 8);
+    // Show vertices in vertex mode (on all selected objects so cross-object alignment works)
+    const isSelPart = isPartSelected(part.id);
+    if (isSelPart && state.mode === 'vertex') {
       const vertHitMat = new THREE.MeshBasicMaterial({ visible: false });
+      const targetPick = state.alignVertPicks.length >= 2
+        ? state.alignVertPicks[state.alignVertPicks.length - 1]
+        : null;
       for (let vi = 0; vi < part.verts.length; vi++) {
         const v = part.verts[vi];
-        const selected = state.selectedVerts.has(vi);
+        const isTarget = !!(targetPick && targetPick.partId === part.id && targetPick.vertIdx === vi);
+        const selected = isTarget || state.alignVertPicks.some(pk => pk.partId === part.id && pk.vertIdx === vi)
+          || (isActive && state.selectedVerts.has(vi));
         const vm = new THREE.Mesh(
-          selected ? vertSelGeo : vertGeo,
-          new THREE.MeshBasicMaterial({ color: selected ? 0xf59e0b : 0x38bdf8 })
+          UNIT_SPHERE_GEO,
+          new THREE.MeshBasicMaterial({
+            color: isTarget ? 0x22c55e : (selected ? 0xf59e0b : (isActive ? 0x38bdf8 : 0x94a3b8))
+          })
         );
         vm.position.set(v[0], v[1], v[2]);
         overlayGroup.add(vm);
+        screenSizedMarkers.push({ mesh: vm, px: isTarget ? 5.5 : (selected ? 4.5 : 3.5) });
 
-        const hitMesh = new THREE.Mesh(vertHitGeo, vertHitMat);
+        const hitMesh = new THREE.Mesh(UNIT_HIT_SPHERE_GEO, vertHitMat);
         hitMesh.position.set(v[0], v[1], v[2]);
         overlayGroup.add(hitMesh);
+        screenSizedMarkers.push({ mesh: hitMesh, px: 9 });
         vertPickMeshes.push({ mesh: hitMesh, partId: part.id, vertIdx: vi });
       }
     }
   }
 
-  // Line tool preview
+  // Line tool preview (uses same constant-screen-size vertex markers)
   if (state.linePoints.length > 0) {
     const pts = state.linePoints.map(p => new THREE.Vector3(p[0], p[1], p[2]));
     const lGeo = new THREE.BufferGeometry().setFromPoints(pts);
     overlayGroup.add(new THREE.Line(lGeo, new THREE.LineBasicMaterial({ color: 0x34d399 })));
-    const ptGeo = new THREE.SphereGeometry(3, 8, 8);
     pts.forEach((p, idx) => {
       const m = new THREE.Mesh(
-        ptGeo,
+        UNIT_SPHERE_GEO,
         new THREE.MeshBasicMaterial({ color: idx === 0 ? 0xfacc15 : 0x34d399 })
       );
       m.position.copy(p);
       overlayGroup.add(m);
+      screenSizedMarkers.push({ mesh: m, px: 3.5 });
     });
   }
 
-  // Knife tool preview
+  // Knife tool preview (uses same constant-screen-size vertex markers)
   if (state.knifePoints.length > 0) {
     const pts = state.knifePoints.map(kp => new THREE.Vector3(kp.pos[0], kp.pos[1], kp.pos[2]));
     if (pts.length >= 2) {
       const kGeo = new THREE.BufferGeometry().setFromPoints(pts);
       overlayGroup.add(new THREE.Line(kGeo, new THREE.LineBasicMaterial({ color: 0xf97316 })));
     }
-    const kPtGeo = new THREE.SphereGeometry(3.2, 10, 10);
     state.knifePoints.forEach((kp, idx) => {
       const color = kp.kind === 'Face' ? 0x38bdf8 : (idx === 0 ? 0xfacc15 : 0xf97316);
-      const m = new THREE.Mesh(kPtGeo, new THREE.MeshBasicMaterial({ color }));
+      const m = new THREE.Mesh(UNIT_SPHERE_GEO, new THREE.MeshBasicMaterial({ color }));
       m.position.set(kp.pos[0], kp.pos[1], kp.pos[2]);
       overlayGroup.add(m);
+      screenSizedMarkers.push({ mesh: m, px: 3.5 });
     });
   }
 
+  updateScreenSizedMarkers();
   updateLoopPreview();
   updateSelectionIndicator();
 }
@@ -754,7 +845,9 @@ function rebuildUI() {
 
   for (const p of state.parts) {
     const item = document.createElement('div');
-    item.className = 'group-item' + (p.id === state.activePartId ? ' active' : '');
+    const isAct = p.id === state.activePartId;
+    const isSel = !isAct && state.selectedPartIds.has(p.id);
+    item.className = 'group-item' + (isAct ? ' active' : '') + (isSel ? ' selected' : '');
     const hexColor = '#' + new THREE.Color(p.color ?? 0x60a5fa).getHexString();
     item.innerHTML = `
       <button class="g-vis ${p.visible ? 'on' : ''}" title="Show / Hide">${p.visible ? '👁' : '✕'}</button>
@@ -785,11 +878,29 @@ function rebuildUI() {
       p.color = e.target.value;
       rebuildScene();
     });
-    item.addEventListener('click', () => {
+    item.addEventListener('click', (e) => {
       commitTransformIfDirty();
-      state.activePartId = p.id;
-      state.selectedFaces.clear();
-      state.selectedVerts.clear();
+      if (e.shiftKey) {
+        if (state.activePartId) state.selectedPartIds.add(state.activePartId);
+        if (state.selectedPartIds.has(p.id) && state.selectedPartIds.size > 1) {
+          state.selectedPartIds.delete(p.id);
+          if (state.activePartId === p.id) {
+            state.activePartId = [...state.selectedPartIds][0] || null;
+          }
+        } else {
+          state.selectedPartIds.add(p.id);
+          state.activePartId = p.id;
+        }
+        state.alignVertPicks = state.alignVertPicks.filter(pk => isPartSelected(pk.partId));
+        syncActiveSelectedVerts();
+      } else {
+        state.activePartId = p.id;
+        state.selectedPartIds = new Set([p.id]);
+        state.selectedFaces.clear();
+        state.selectedEdges.clear();
+        state.selectedVerts.clear();
+        state.alignVertPicks = [];
+      }
       resetTransformSliders();
       rebuildAll();
     });
@@ -804,6 +915,10 @@ function rebuildUI() {
   }
 
   const active = getActivePart();
+  const stampSaveRow = document.getElementById('stamp-save-row');
+  if (stampSaveRow) {
+    stampSaveRow.style.display = isPart2DTopStampEligible(active) ? '' : 'none';
+  }
   const isMir = !!(active && active.mirror && active.mirror.enabled);
   const mirAxisEl = document.getElementById('mirror-axis');
   if (active && active.mirror) mirAxisEl.value = active.mirror.axis || 'z';
@@ -819,13 +934,23 @@ function rebuildUI() {
 
 function updateSelectionIndicator() {
   const active = getActivePart();
+  const selParts = getSelectedParts();
   let txt = 'Selection: None';
   if (active) {
-    if (state.mode === 'object') txt = `Object: ${active.name} (${active.verts.length}v, ${active.faces.length}f)`;
-    else if (state.mode === 'face') txt = `Face: ${state.selectedFaces.size} selected on ${active.name}`;
+    if (state.mode === 'object') {
+      txt = selParts.length > 1
+        ? `Objects: ${selParts.length} selected (active: ${active.name})`
+        : `Object: ${active.name} (${active.verts.length}v, ${active.faces.length}f)`;
+    } else if (state.mode === 'face') txt = `Face: ${state.selectedFaces.size} selected on ${active.name}`;
     else if (state.mode === 'edge') txt = `Edge: ${state.selectedEdges.size} selected on ${active.name}`;
-    else if (state.mode === 'vertex') txt = `Vertex: ${state.selectedVerts.size} selected on ${active.name}`;
-    else if (state.mode === 'line') txt = `Line Tool: ${state.linePoints.length} point(s)`;
+    else if (state.mode === 'vertex') {
+      if (state.alignVertPicks.length >= 2) {
+        const distinctParts = new Set(state.alignVertPicks.map(pk => pk.partId)).size;
+        txt = `Vertex: ${state.alignVertPicks.length} selected across ${distinctParts} object(s) — last (green) = Align target`;
+      } else {
+        txt = `Vertex: ${state.selectedVerts.size} selected on ${active.name}`;
+      }
+    } else if (state.mode === 'line') txt = `Line Tool: ${state.linePoints.length} point(s)`;
     else if (state.mode === 'measure') txt = `Measure: ${state.measurePoints.length}/2 point(s)`;
   }
   document.getElementById('sel-indicator').textContent = txt;
@@ -1007,25 +1132,65 @@ function updateInspector() {
     const n = state.selectedEdges.size;
     badgeEl.textContent = n ? `${n} sel` : '';
     if (n === 0) {
-      body.innerHTML = '<div class="insp-label">Click an edge to inspect length or scale whole object.</div>';
+      body.innerHTML = '<div class="insp-label">Click an edge to inspect or edit its length, midpoint, or endpoints.</div>';
       return;
     }
     if (n === 1) {
       const ek = [...state.selectedEdges][0];
       const [aStr, bStr] = ek.split('-');
-      const va = part.verts[Number(aStr)];
-      const vb = part.verts[Number(bStr)];
+      const idxA = Number(aStr), idxB = Number(bStr);
+      const va = part.verts[idxA];
+      const vb = part.verts[idxB];
       if (!va || !vb) return;
       const len = Math.hypot(vb[0] - va[0], vb[1] - va[1], vb[2] - va[2]);
+      const mid = [(va[0] + vb[0]) * 0.5, (va[1] + vb[1]) * 0.5, (va[2] + vb[2]) * 0.5];
       body.innerHTML = `
-        <div class="insp-row"><span class="insp-label">Length</span><span class="insp-val hi">${len.toFixed(2)} mm</span></div>
-        <div class="insp-row"><span class="insp-label">V${aStr}</span><span class="insp-val">${fmtPt(va)}</span></div>
-        <div class="insp-row"><span class="insp-label">V${bStr}</span><span class="insp-val">${fmtPt(vb)}</span></div>
         <div class="insp-input-row">
-          <span class="insp-label">Target mm</span>
+          <span class="insp-label">Length mm</span>
           <input type="number" id="insp-edge-target" min="0.1" step="0.5" value="${Number(len.toFixed(2))}" />
-          <button class="mini-btn accent" id="btn-insp-edge-scale" title="Uniformly scale the whole object from its center so this edge equals Target mm">Scale Object</button>
-        </div>`;
+        </div>
+        <div class="btn-row">
+          <button class="mini-btn ok" id="btn-insp-edge-len" title="Resize only this edge symmetrically around its midpoint">Set Edge</button>
+          <button class="mini-btn accent" id="btn-insp-edge-scale" title="Uniformly scale the whole object from its center so this edge equals Length mm">Scale Object</button>
+        </div>
+        <div class="insp-row"><span class="insp-label">Midpoint</span></div>
+        <div class="insp-xyz">
+          <label class="axis-x">X<input type="number" id="insp-emx" step="0.5" value="${Number(mid[0].toFixed(2))}" /></label>
+          <label class="axis-y">Y<input type="number" id="insp-emy" step="0.5" value="${Number(mid[1].toFixed(2))}" /></label>
+          <label class="axis-z">Z<input type="number" id="insp-emz" step="0.5" value="${Number(mid[2].toFixed(2))}" /></label>
+        </div>
+        <div class="insp-row"><span class="insp-label">V${aStr}</span></div>
+        <div class="insp-xyz">
+          <label class="axis-x">X<input type="number" id="insp-vax" step="0.5" value="${Number(va[0].toFixed(2))}" /></label>
+          <label class="axis-y">Y<input type="number" id="insp-vay" step="0.5" value="${Number(va[1].toFixed(2))}" /></label>
+          <label class="axis-z">Z<input type="number" id="insp-vaz" step="0.5" value="${Number(va[2].toFixed(2))}" /></label>
+        </div>
+        <div class="insp-row"><span class="insp-label">V${bStr}</span></div>
+        <div class="insp-xyz">
+          <label class="axis-x">X<input type="number" id="insp-vbx" step="0.5" value="${Number(vb[0].toFixed(2))}" /></label>
+          <label class="axis-y">Y<input type="number" id="insp-vby" step="0.5" value="${Number(vb[1].toFixed(2))}" /></label>
+          <label class="axis-z">Z<input type="number" id="insp-vbz" step="0.5" value="${Number(vb[2].toFixed(2))}" /></label>
+        </div>
+        <div class="btn-row"><button class="mini-btn ok" id="btn-insp-edge-verts">Apply Coords</button></div>`;
+
+      const doSetEdgeLen = () => {
+        const target = parseFloat(body.querySelector('#insp-edge-target').value);
+        if (!Number.isFinite(target) || target <= 0.001) {
+          setStatus('Enter a positive length in mm.');
+          return;
+        }
+        const dx = vb[0] - va[0], dy = vb[1] - va[1], dz = vb[2] - va[2];
+        const cur = Math.hypot(dx, dy, dz);
+        if (cur < 1e-6) return;
+        const half = target * 0.5 / cur;
+        const mx = (va[0] + vb[0]) * 0.5, my = (va[1] + vb[1]) * 0.5, mz = (va[2] + vb[2]) * 0.5;
+        pushUndo();
+        part.verts[idxA] = [mx - dx * half, my - dy * half, mz - dz * half];
+        part.verts[idxB] = [mx + dx * half, my + dy * half, mz + dz * half];
+        if (part.mirror) clampPartToMirrorSide(part);
+        rebuildAll();
+        setStatus(`Set edge V${aStr}-V${bStr} length to ${target.toFixed(2)} mm.`);
+      };
       const doScale = () => {
         const target = parseFloat(body.querySelector('#insp-edge-target').value);
         if (!Number.isFinite(target) || target <= 0) {
@@ -1034,9 +1199,48 @@ function updateInspector() {
         }
         scaleWholePartByEdge(part, ek, target);
       };
+      const doApplyMid = () => {
+        const nx = parseFloat(body.querySelector('#insp-emx').value);
+        const ny = parseFloat(body.querySelector('#insp-emy').value);
+        const nz = parseFloat(body.querySelector('#insp-emz').value);
+        if (!Number.isFinite(nx) || !Number.isFinite(ny) || !Number.isFinite(nz)) return;
+        const ox = nx - mid[0], oy = ny - mid[1], oz = nz - mid[2];
+        pushUndo();
+        part.verts[idxA] = [va[0] + ox, va[1] + oy, va[2] + oz];
+        part.verts[idxB] = [vb[0] + ox, vb[1] + oy, vb[2] + oz];
+        if (part.mirror) clampPartToMirrorSide(part);
+        rebuildAll();
+        setStatus(`Moved edge V${aStr}-V${bStr} midpoint to (${nx.toFixed(2)}, ${ny.toFixed(2)}, ${nz.toFixed(2)}).`);
+      };
+      const doApplyVerts = () => {
+        const ax = parseFloat(body.querySelector('#insp-vax').value);
+        const ay = parseFloat(body.querySelector('#insp-vay').value);
+        const az = parseFloat(body.querySelector('#insp-vaz').value);
+        const bx = parseFloat(body.querySelector('#insp-vbx').value);
+        const by = parseFloat(body.querySelector('#insp-vby').value);
+        const bz = parseFloat(body.querySelector('#insp-vbz').value);
+        if (![ax, ay, az, bx, by, bz].every(Number.isFinite)) return;
+        pushUndo();
+        part.verts[idxA] = [ax, ay, az];
+        part.verts[idxB] = [bx, by, bz];
+        if (part.mirror) clampPartToMirrorSide(part);
+        rebuildAll();
+        setStatus(`Updated edge endpoints V${aStr} and V${bStr}.`);
+      };
+
+      body.querySelector('#btn-insp-edge-len').addEventListener('click', doSetEdgeLen);
       body.querySelector('#btn-insp-edge-scale').addEventListener('click', doScale);
       body.querySelector('#insp-edge-target').addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') doScale();
+        if (e.key === 'Enter') doSetEdgeLen();
+      });
+      ['#insp-emx', '#insp-emy', '#insp-emz'].forEach(sel => {
+        const el = body.querySelector(sel);
+        el.addEventListener('keydown', (e) => { if (e.key === 'Enter') doApplyMid(); });
+        el.addEventListener('change', doApplyMid);
+      });
+      body.querySelector('#btn-insp-edge-verts').addEventListener('click', doApplyVerts);
+      ['#insp-vax', '#insp-vay', '#insp-vaz', '#insp-vbx', '#insp-vby', '#insp-vbz'].forEach(sel => {
+        body.querySelector(sel).addEventListener('keydown', (e) => { if (e.key === 'Enter') doApplyVerts(); });
       });
       return;
     }
@@ -1091,10 +1295,65 @@ function updateInspector() {
   const sx = bb.max[0] - bb.min[0];
   const sy = bb.max[1] - bb.min[1];
   const sz = bb.max[2] - bb.min[2];
+  const safeName = String(part.name || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
   body.innerHTML = `
+    <div class="insp-input-row">
+      <span class="insp-label">Name</span>
+      <input type="text" id="insp-obj-name" value="${safeName}" />
+    </div>
     <div class="insp-row"><span class="insp-label">Size (X×Y×Z)</span><span class="insp-val hi">${sx.toFixed(1)} × ${sy.toFixed(1)} × ${sz.toFixed(1)} mm</span></div>
-    <div class="insp-row"><span class="insp-label">Center</span><span class="insp-val">${fmtPt(bb.center)}</span></div>
+    <div class="insp-row"><span class="insp-label">Center</span></div>
+    <div class="insp-xyz">
+      <label class="axis-x">X<input type="number" id="insp-ocx" step="0.5" value="${Number(bb.center[0].toFixed(2))}" /></label>
+      <label class="axis-y">Y<input type="number" id="insp-ocy" step="0.5" value="${Number(bb.center[1].toFixed(2))}" /></label>
+      <label class="axis-z">Z<input type="number" id="insp-ocz" step="0.5" value="${Number(bb.center[2].toFixed(2))}" /></label>
+    </div>
+    <div class="btn-row"><button class="mini-btn ok" id="btn-insp-obj-center">Set Center</button></div>
     <div class="insp-row"><span class="insp-label">Topology</span><span class="insp-val">${part.verts.length}v / ${part.faces.length}f</span></div>`;
+
+  const nameInput = body.querySelector('#insp-obj-name');
+  const doRename = () => {
+    const next = nameInput.value.trim();
+    if (!next || next === part.name) {
+      nameInput.value = part.name;
+      return;
+    }
+    pushUndo();
+    part.name = next;
+    rebuildUI();
+    setStatus(`Renamed object to "${next}".`);
+  };
+  nameInput.addEventListener('change', doRename);
+  nameInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      doRename();
+    }
+  });
+
+  const doApplyCenter = () => {
+    const nx = parseFloat(body.querySelector('#insp-ocx').value);
+    const ny = parseFloat(body.querySelector('#insp-ocy').value);
+    const nz = parseFloat(body.querySelector('#insp-ocz').value);
+    if (!Number.isFinite(nx) || !Number.isFinite(ny) || !Number.isFinite(nz)) return;
+    const dx = nx - bb.center[0];
+    const dy = ny - bb.center[1];
+    const dz = nz - bb.center[2];
+    if (Math.abs(dx) < 1e-6 && Math.abs(dy) < 1e-6 && Math.abs(dz) < 1e-6) return;
+    pushUndo();
+    for (let i = 0; i < part.verts.length; i++) {
+      part.verts[i] = [part.verts[i][0] + dx, part.verts[i][1] + dy, part.verts[i][2] + dz];
+    }
+    if (part.mirror) clampPartToMirrorSide(part);
+    rebuildAll();
+    setStatus(`Moved "${part.name}" center to (${nx.toFixed(2)}, ${ny.toFixed(2)}, ${nz.toFixed(2)}).`);
+  };
+  body.querySelector('#btn-insp-obj-center').addEventListener('click', doApplyCenter);
+  ['#insp-ocx', '#insp-ocy', '#insp-ocz'].forEach(sel => {
+    const el = body.querySelector(sel);
+    el.addEventListener('change', doApplyCenter);
+    el.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); doApplyCenter(); } });
+  });
 }
 
 function rebuildAll() {
@@ -1111,14 +1370,16 @@ function updateSnapIndicator() {
   const gridStep = Math.max(1, parseFloat(document.getElementById('grid-step').value) || 10);
   const snapFace = document.getElementById('snap-face').checked;
   const snapVert = document.getElementById('snap-vert').checked;
+  const snapMid = document.getElementById('snap-mid')?.checked ?? false;
   const parts = [];
   if (snapGrid) parts.push(`Grid ${gridStep}mm`);
   if (snapFace) parts.push('Face');
   if (snapVert) parts.push('Intersect');
+  if (snapMid) parts.push('Midpoint');
   el.textContent = parts.length ? `Snap: ${parts.join(' · ')}` : 'Snap: Off';
 }
 
-['snap-grid', 'snap-face', 'snap-vert'].forEach(id => {
+['snap-grid', 'snap-face', 'snap-vert', 'snap-mid'].forEach(id => {
   const el = document.getElementById(id);
   if (el) el.addEventListener('change', updateSnapIndicator);
 });
@@ -1133,6 +1394,97 @@ if (gridStepInput) {
 }
 updateSnapIndicator();
 
+function getEdgeFaceIntersections() {
+  if (cachedIntersections) return cachedIntersections;
+  const edges = [];
+  const tris = [];
+  for (const part of state.parts) {
+    if (!part.visible) continue;
+    const ev = evaluateMirroredPart(part);
+    const seenEdges = new Set();
+    for (let fi = 0; fi < ev.faces.length; fi++) {
+      const f = ev.faces[fi];
+      if (f.length < 3) continue;
+      for (let i = 0; i < f.length; i++) {
+        const a = f[i], b = f[(i + 1) % f.length];
+        const ek = a < b ? `${a}-${b}` : `${b}-${a}`;
+        if (!seenEdges.has(ek)) {
+          seenEdges.add(ek);
+          const va = ev.verts[a], vb = ev.verts[b];
+          edges.push({
+            ax: va[0], ay: va[1], az: va[2],
+            bx: vb[0], by: vb[1], bz: vb[2],
+            minX: Math.min(va[0], vb[0]), maxX: Math.max(va[0], vb[0]),
+            minY: Math.min(va[1], vb[1]), maxY: Math.max(va[1], vb[1]),
+            minZ: Math.min(va[2], vb[2]), maxZ: Math.max(va[2], vb[2]),
+          });
+        }
+      }
+      const v0 = ev.verts[f[0]];
+      for (let i = 1; i < f.length - 1; i++) {
+        const v1 = ev.verts[f[i]], v2 = ev.verts[f[i + 1]];
+        tris.push({
+          v0, v1, v2,
+          minX: Math.min(v0[0], v1[0], v2[0]), maxX: Math.max(v0[0], v1[0], v2[0]),
+          minY: Math.min(v0[1], v1[1], v2[1]), maxY: Math.max(v0[1], v1[1], v2[1]),
+          minZ: Math.min(v0[2], v1[2], v2[2]), maxZ: Math.max(v0[2], v1[2], v2[2]),
+        });
+      }
+    }
+  }
+
+  const pts = [];
+  const EPS = 1e-6;
+  const T_EPS = 1e-4;
+  for (let ei = 0; ei < edges.length; ei++) {
+    const e = edges[ei];
+    const dx = e.bx - e.ax, dy = e.by - e.ay, dz = e.bz - e.az;
+    for (let ti = 0; ti < tris.length; ti++) {
+      const tr = tris[ti];
+      if (e.maxX < tr.minX - 1e-4 || e.minX > tr.maxX + 1e-4 ||
+          e.maxY < tr.minY - 1e-4 || e.minY > tr.maxY + 1e-4 ||
+          e.maxZ < tr.minZ - 1e-4 || e.minZ > tr.maxZ + 1e-4) continue;
+
+      const v0 = tr.v0, v1 = tr.v1, v2 = tr.v2;
+      const e1x = v1[0] - v0[0], e1y = v1[1] - v0[1], e1z = v1[2] - v0[2];
+      const e2x = v2[0] - v0[0], e2y = v2[1] - v0[1], e2z = v2[2] - v0[2];
+
+      const hx = dy * e2z - dz * e2y;
+      const hy = dz * e2x - dx * e2z;
+      const hz = dx * e2y - dy * e2x;
+      const det = e1x * hx + e1y * hy + e1z * hz;
+      if (Math.abs(det) < EPS) continue;
+
+      const invDet = 1 / det;
+      const sx = e.ax - v0[0], sy = e.ay - v0[1], sz = e.az - v0[2];
+      const u = invDet * (sx * hx + sy * hy + sz * hz);
+      if (u < -1e-4 || u > 1 + 1e-4) continue;
+
+      const qx = sy * e1z - sz * e1y;
+      const qy = sz * e1x - sx * e1z;
+      const qz = sx * e1y - sy * e1x;
+      const v = invDet * (dx * qx + dy * qy + dz * qz);
+      if (v < -1e-4 || u + v > 1 + 1e-4) continue;
+
+      const t = invDet * (e2x * qx + e2y * qy + e2z * qz);
+      if (t <= T_EPS || t >= 1 - T_EPS) continue;
+
+      const ix = e.ax + dx * t, iy = e.ay + dy * t, iz = e.az + dz * t;
+      let dup = false;
+      for (let k = 0; k < pts.length; k++) {
+        const p = pts[k];
+        if (Math.abs(p[0] - ix) < 0.02 && Math.abs(p[1] - iy) < 0.02 && Math.abs(p[2] - iz) < 0.02) {
+          dup = true;
+          break;
+        }
+      }
+      if (!dup) pts.push([ix, iy, iz]);
+    }
+  }
+  cachedIntersections = pts;
+  return pts;
+}
+
 function getSnappedPoint(event) {
   const rect = canvas.getBoundingClientRect();
   mouseNDC.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
@@ -1143,6 +1495,7 @@ function getSnappedPoint(event) {
   const gridStep = Math.max(1, parseFloat(document.getElementById('grid-step').value) || 10);
   const snapFace = document.getElementById('snap-face').checked;
   const snapVert = document.getElementById('snap-vert').checked;
+  const snapMid = document.getElementById('snap-mid')?.checked ?? false;
 
   let pt = null;
   let snapLabel = 'Free';
@@ -1166,13 +1519,14 @@ function getSnappedPoint(event) {
   }
   if (!pt) return null;
 
-  // 3. Vertex / Edge Midpoint / Face Center snap
-  if (snapVert) {
-    let bestD = 14;
+  // 3. Vertex / Edge-Face Intersection / Edge Midpoint / Face Center snap
+  if (snapVert || snapMid) {
+    const snapRadius = Math.max(0.5, Math.min(20, getWorldUnitsPerPixel(pt) * 18));
+    let bestD = snapRadius;
     let bestPt = null;
     let bestKind = null;
-    const trySnap = (x, y, z, kind, bonus = 0) => {
-      const d = Math.hypot(x - pt.x, y - pt.y, z - pt.z) - bonus;
+    const trySnap = (x, y, z, kind, bonusFrac = 0) => {
+      const d = Math.hypot(x - pt.x, y - pt.y, z - pt.z) - snapRadius * bonusFrac;
       if (d < bestD) {
         bestD = d;
         bestPt = [x, y, z];
@@ -1180,12 +1534,23 @@ function getSnappedPoint(event) {
       }
     };
 
+    // Edge-face intersections (works both across separate objects and within a combined object)
+    if (snapVert) {
+      const interPts = getEdgeFaceIntersections();
+      for (let i = 0; i < interPts.length; i++) {
+        const ip = interPts[i];
+        trySnap(ip[0], ip[1], ip[2], 'Intersection', 0.22);
+      }
+    }
+
     for (const part of state.parts) {
       if (!part.visible) continue;
       const ev = evaluateMirroredPart(part);
       // Existing vertices (slight priority)
-      for (const v of ev.verts) {
-        trySnap(v[0], v[1], v[2], 'Vertex', 2);
+      if (snapVert) {
+        for (const v of ev.verts) {
+          trySnap(v[0], v[1], v[2], 'Vertex', 0.16);
+        }
       }
       // Edge midpoints & face centers
       const seenEdges = new Set();
@@ -1196,13 +1561,15 @@ function getSnappedPoint(event) {
           const a = f[i], b = f[(i + 1) % f.length];
           const va = ev.verts[a], vb = ev.verts[b];
           fx += va[0]; fy += va[1]; fz += va[2];
-          const ek = a < b ? `${a}-${b}` : `${b}-${a}`;
-          if (!seenEdges.has(ek)) {
-            seenEdges.add(ek);
-            trySnap((va[0] + vb[0]) * 0.5, (va[1] + vb[1]) * 0.5, (va[2] + vb[2]) * 0.5, 'Edge Midpoint', 0.5);
+          if (snapMid) {
+            const ek = a < b ? `${a}-${b}` : `${b}-${a}`;
+            if (!seenEdges.has(ek)) {
+              seenEdges.add(ek);
+              trySnap((va[0] + vb[0]) * 0.5, (va[1] + vb[1]) * 0.5, (va[2] + vb[2]) * 0.5, 'Edge Midpoint', 0.05);
+            }
           }
         }
-        if (f.length > 0) {
+        if (snapVert && f.length > 0) {
           trySnap(fx / f.length, fy / f.length, fz / f.length, 'Face Center', 0);
         }
       }
@@ -1213,8 +1580,8 @@ function getSnappedPoint(event) {
     }
   }
 
-  // 4. Grid snap (if not snapped to vertex/midpoint/face center)
-  const snappedToGeom = snapLabel === 'Vertex' || snapLabel === 'Edge Midpoint' || snapLabel === 'Face Center';
+  // 4. Grid snap (if not snapped to vertex/intersection/midpoint/face center)
+  const snappedToGeom = snapLabel === 'Vertex' || snapLabel === 'Intersection' || snapLabel === 'Edge Midpoint' || snapLabel === 'Face Center';
   if (snapGrid && !snappedToGeom) {
     pt.x = Math.round(pt.x / gridStep) * gridStep;
     pt.y = Math.round(pt.y / gridStep) * gridStep;
@@ -1716,6 +2083,72 @@ const stampSliders = {
   sides: [document.getElementById('sl-stamp-sides'), document.getElementById('num-stamp-sides')]
 };
 
+const CUSTOM_STAMPS_KEY = 'lopo-custom-stamps';
+
+function loadCustomStamps() {
+  try {
+    const raw = localStorage.getItem(CUSTOM_STAMPS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveCustomStamps(stamps) {
+  try {
+    localStorage.setItem(CUSTOM_STAMPS_KEY, JSON.stringify(stamps));
+  } catch { /* ignore storage errors */ }
+}
+
+function isTopView() {
+  const dir = new THREE.Vector3();
+  camera.getWorldDirection(dir);
+  return dir.y < -0.95;
+}
+
+function isPart2DTopStampEligible(part) {
+  if (!part || !part.drawnFromTop) return false;
+  if (!part.faces || part.faces.length !== 1) return false;
+  const f = part.faces[0];
+  if (!f || f.length < 3) return false;
+  let minY = Infinity, maxY = -Infinity;
+  let minX = Infinity, maxX = -Infinity;
+  let minZ = Infinity, maxZ = -Infinity;
+  for (const vi of f) {
+    const v = part.verts[vi];
+    if (!v) return false;
+    if (v[1] < minY) minY = v[1];
+    if (v[1] > maxY) maxY = v[1];
+    if (v[0] < minX) minX = v[0];
+    if (v[0] > maxX) maxX = v[0];
+    if (v[2] < minZ) minZ = v[2];
+    if (v[2] > maxZ) maxZ = v[2];
+  }
+  return (maxY - minY) < 0.5 && (maxX - minX) > 0.5 && (maxZ - minZ) > 0.5;
+}
+
+function populateCustomStampOptions(selectValue = null) {
+  const prev = selectValue || selStampShape.value;
+  selStampShape.querySelectorAll('option[data-custom-stamp="1"]').forEach(o => o.remove());
+  for (const st of loadCustomStamps()) {
+    const opt = document.createElement('option');
+    opt.value = 'custom:' + st.id;
+    opt.textContent = `★ ${st.name} (${st.width}×${st.height}mm)`;
+    opt.dataset.customStamp = '1';
+    selStampShape.appendChild(opt);
+  }
+  if ([...selStampShape.options].some(o => o.value === prev)) {
+    selStampShape.value = prev;
+  }
+}
+
+function getCustomStampByPreset(preset) {
+  if (!preset || !preset.startsWith('custom:')) return null;
+  const id = preset.slice(7);
+  return loadCustomStamps().find(s => s.id === id) || null;
+}
+
 function syncStampUI() {
   const op = state.stampOp;
   const active = !!op;
@@ -1732,8 +2165,10 @@ function syncStampUI() {
 
 function readStampOpts() {
   const preset = selStampShape.value;
+  const custom = getCustomStampByPreset(preset);
   return {
-    shape: preset === 'ngon' ? 'ngon' : 'rect',
+    shape: custom ? 'custom' : (preset === 'ngon' ? 'ngon' : 'rect'),
+    points: custom ? custom.points : null,
     width: Math.max(1, parseFloat(stampSliders.w[1].value) || 23),
     height: Math.max(1, parseFloat(stampSliders.h[1].value) || 12),
     offsetU: parseFloat(stampSliders.u[1].value) || 0,
@@ -1808,9 +2243,97 @@ selStampShape.addEventListener('change', () => {
   if (selStampShape.value === 'servo9g') {
     stampSliders.w[0].value = stampSliders.w[1].value = 23;
     stampSliders.h[0].value = stampSliders.h[1].value = 12;
+  } else {
+    const custom = getCustomStampByPreset(selStampShape.value);
+    if (custom) {
+      if (custom.width > parseFloat(stampSliders.w[0].max)) stampSliders.w[0].max = custom.width;
+      if (custom.height > parseFloat(stampSliders.h[0].max)) stampSliders.h[0].max = custom.height;
+      stampSliders.w[0].value = stampSliders.w[1].value = custom.width;
+      stampSliders.h[0].value = stampSliders.h[1].value = custom.height;
+    }
   }
   stampSidesRow.style.display = selStampShape.value === 'ngon' ? '' : 'none';
   if (state.stampOp) updateStampPreview();
+});
+
+populateCustomStampOptions();
+
+function showInputModal(title, defaultValue = '') {
+  return new Promise(resolve => {
+    const modal = document.getElementById('prompt-modal');
+    const titleEl = document.getElementById('prompt-title');
+    const inputEl = document.getElementById('prompt-input');
+    const okBtn = document.getElementById('prompt-ok');
+    const cancelBtn = document.getElementById('prompt-cancel');
+    titleEl.textContent = title;
+    inputEl.value = defaultValue;
+    modal.style.display = 'flex';
+    inputEl.focus();
+    inputEl.select();
+    const cleanup = (val) => {
+      modal.style.display = 'none';
+      okBtn.removeEventListener('click', onOk);
+      cancelBtn.removeEventListener('click', onCancel);
+      inputEl.removeEventListener('keydown', onKey);
+      modal.removeEventListener('click', onBg);
+      resolve(val);
+    };
+    const onOk = () => cleanup(inputEl.value);
+    const onCancel = () => cleanup(null);
+    const onKey = (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); onOk(); }
+      else if (e.key === 'Escape') { e.preventDefault(); onCancel(); }
+    };
+    const onBg = (e) => { if (e.target === modal) onCancel(); };
+    okBtn.addEventListener('click', onOk);
+    cancelBtn.addEventListener('click', onCancel);
+    inputEl.addEventListener('keydown', onKey);
+    modal.addEventListener('click', onBg);
+  });
+}
+
+document.getElementById('btn-save-stamp').addEventListener('click', async () => {
+  const part = getActivePart();
+  if (!isPart2DTopStampEligible(part)) {
+    setStatus('Select a flat 2D shape drawn in Top View to save as a stamp.');
+    return;
+  }
+  const name = await showInputModal('Save 2D shape as Stamp preset:', part.name);
+  if (!name || !name.trim()) return;
+  const f = part.faces[0];
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  for (const vi of f) {
+    const v = part.verts[vi];
+    if (v[0] < minX) minX = v[0];
+    if (v[0] > maxX) maxX = v[0];
+    if (v[2] < minZ) minZ = v[2];
+    if (v[2] > maxZ) maxZ = v[2];
+  }
+  const w = maxX - minX;
+  const h = maxZ - minZ;
+  const cx = (minX + maxX) / 2;
+  const cz = (minZ + maxZ) / 2;
+  const points = f.map(vi => {
+    const v = part.verts[vi];
+    return [(v[0] - cx) / w, (v[2] - cz) / h];
+  });
+  const stamp = {
+    id: 'st_' + Math.random().toString(36).slice(2, 8),
+    name: name.trim(),
+    width: Math.max(1, Math.round(w)),
+    height: Math.max(1, Math.round(h)),
+    points
+  };
+  const stamps = loadCustomStamps();
+  stamps.push(stamp);
+  saveCustomStamps(stamps);
+  populateCustomStampOptions('custom:' + stamp.id);
+  if (stamp.width > parseFloat(stampSliders.w[0].max)) stampSliders.w[0].max = stamp.width;
+  if (stamp.height > parseFloat(stampSliders.h[0].max)) stampSliders.h[0].max = stamp.height;
+  stampSliders.w[0].value = stampSliders.w[1].value = stamp.width;
+  stampSliders.h[0].value = stampSliders.h[1].value = stamp.height;
+  syncStampUI();
+  setStatus(`Saved "${stamp.name}" (${stamp.width}×${stamp.height}mm) to Stamp Shape presets.`);
 });
 
 for (const [sl, num] of Object.values(stampSliders)) {
@@ -2042,19 +2565,161 @@ document.querySelectorAll('.prim-btn').forEach(btn => {
 
 document.getElementById('btn-new-group').addEventListener('click', () => {
   commitTransformIfDirty();
-  const visible = state.parts.filter(p => p.visible);
-  if (visible.length < 2) {
-    setStatus('Make at least 2 parts visible to combine them into one group.');
+  const selParts = getSelectedParts().filter(p => p.visible);
+  const targets = selParts.length >= 2 ? selParts : state.parts.filter(p => p.visible);
+  if (targets.length < 2) {
+    setStatus('Select at least 2 parts (Shift+Click) or make at least 2 parts visible to combine.');
     return;
   }
   pushUndo();
-  const combined = combineParts(visible, 'Combined Group');
-  state.parts = state.parts.filter(p => !p.visible);
+  const targetIds = new Set(targets.map(p => p.id));
+  const combined = combineParts(targets, 'Combined Group');
+  state.parts = state.parts.filter(p => !targetIds.has(p.id));
   state.parts.push(combined);
   state.activePartId = combined.id;
+  state.selectedPartIds = new Set([combined.id]);
+  state.selectedFaces.clear();
+  state.selectedEdges.clear();
+  state.selectedVerts.clear();
+  state.alignVertPicks = [];
   rebuildAll();
-  setStatus(`Combined ${visible.length} visible parts into ${combined.name}.`);
+  setStatus(`Combined ${targets.length} parts into ${combined.name} (coincident vertices welded).`);
 });
+
+document.getElementById('btn-split-group').addEventListener('click', () => {
+  commitTransformIfDirty();
+  const part = getActivePart();
+  if (!part) return;
+  if (state.mode !== 'face' && state.mode !== 'edge' && state.mode !== 'vertex') {
+    setStatus('Switch to Face, Edge, or Vertex mode and select geometry to split into a new group.');
+    return;
+  }
+  const sel = getCurrentSelectionSet();
+  if (sel.size === 0) {
+    setStatus(`Select at least one ${state.mode} to split into a new group.`);
+    return;
+  }
+  pushUndo();
+  const res = splitSelectionToPart(
+    part,
+    state.mode,
+    sel,
+    `${part.name} Split`,
+    state.colorCounter++
+  );
+  if (!res.newPart) {
+    state.undoStack.pop();
+    if (res.reason === 'all') {
+      setStatus('Selection includes all faces of this object — select a subset to split.');
+    } else {
+      setStatus('No faces matched the current selection to split.');
+    }
+    return;
+  }
+  state.parts.push(res.newPart);
+  state.activePartId = res.newPart.id;
+  state.selectedPartIds = new Set([res.newPart.id]);
+  state.selectedFaces.clear();
+  state.selectedEdges.clear();
+  state.selectedVerts.clear();
+  state.alignVertPicks = [];
+  rebuildAll();
+  setStatus(`Split ${res.movedFaces} face(s) into new group "${res.newPart.name}".`);
+});
+
+function alignSelectedObjectsByVerts() {
+  commitTransformIfDirty();
+  if (state.alignVertPicks.length < 2) {
+    setStatus('Select at least 2 vertices across 2+ objects (Shift+Click objects, then Vertex mode) to Align.');
+    return;
+  }
+  const targetPick = state.alignVertPicks[state.alignVertPicks.length - 1];
+  const targetPart = state.parts.find(p => p.id === targetPick.partId);
+  if (!targetPart || !targetPart.verts[targetPick.vertIdx]) {
+    setStatus('Target vertex is no longer valid.');
+    return;
+  }
+  const targetPos = targetPart.verts[targetPick.vertIdx];
+
+  // For each moving object (any picked object other than targetPart), use its last-picked vertex
+  const sourceByPart = new Map();
+  for (let i = 0; i < state.alignVertPicks.length - 1; i++) {
+    const pk = state.alignVertPicks[i];
+    if (pk.partId === targetPick.partId) continue;
+    sourceByPart.set(pk.partId, pk.vertIdx);
+  }
+  if (sourceByPart.size === 0) {
+    // All selected vertices belong to the same object: collapse them onto the target vertex & weld
+    const otherVerts = new Set();
+    for (let i = 0; i < state.alignVertPicks.length - 1; i++) {
+      const pk = state.alignVertPicks[i];
+      if (pk.partId === targetPick.partId && pk.vertIdx !== targetPick.vertIdx) {
+        otherVerts.add(pk.vertIdx);
+      }
+    }
+    if (otherVerts.size === 0) {
+      setStatus('Select at least 2 different vertices to align (last selected = target).');
+      return;
+    }
+    pushUndo();
+    const tx = targetPos[0], ty = targetPos[1], tz = targetPos[2];
+    for (const vi of otherVerts) {
+      if (targetPart.verts[vi]) {
+        targetPart.verts[vi][0] = tx;
+        targetPart.verts[vi][1] = ty;
+        targetPart.verts[vi][2] = tz;
+      }
+    }
+    const welded = weldVertices(targetPart.verts, targetPart.faces, 1e-3);
+    targetPart.verts = welded.verts;
+    targetPart.faces = welded.faces;
+    if (targetPart.looseEdges && targetPart.looseEdges.length) {
+      const seen = new Set();
+      const newLoose = [];
+      for (const [a, b] of targetPart.looseEdges) {
+        const na = welded.idxMap[a];
+        const nb = welded.idxMap[b];
+        if (na === undefined || nb === undefined || na === nb) continue;
+        const key = na < nb ? `${na}_${nb}` : `${nb}_${na}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          newLoose.push([na, nb]);
+        }
+      }
+      targetPart.looseEdges = newLoose;
+    }
+    const newTargetIdx = welded.idxMap[targetPick.vertIdx];
+    clearSelection();
+    if (newTargetIdx !== undefined) {
+      state.selectedVerts.add(newTargetIdx);
+      state.alignVertPicks = [{ partId: targetPart.id, vertIdx: newTargetIdx }];
+    }
+    rebuildAll();
+    setStatus(`Aligned & merged ${otherVerts.size} vertex/vertices into target on ${targetPart.name}.`);
+    return;
+  }
+
+  pushUndo();
+  let movedCount = 0;
+  for (const [partId, vertIdx] of sourceByPart.entries()) {
+    const part = state.parts.find(p => p.id === partId);
+    if (!part || !part.verts[vertIdx]) continue;
+    const srcPos = part.verts[vertIdx];
+    const dx = targetPos[0] - srcPos[0];
+    const dy = targetPos[1] - srcPos[1];
+    const dz = targetPos[2] - srcPos[2];
+    for (const v of part.verts) {
+      v[0] += dx;
+      v[1] += dy;
+      v[2] += dz;
+    }
+    movedCount++;
+  }
+  rebuildAll();
+  setStatus(`Aligned ${movedCount} object(s) to ${targetPart.name} vertex #${targetPick.vertIdx}.`);
+}
+
+document.getElementById('btn-align-verts').addEventListener('click', alignSelectedObjectsByVerts);
 
 document.getElementById('btn-dup-group').addEventListener('click', () => {
   commitTransformIfDirty();
@@ -2070,10 +2735,10 @@ document.getElementById('btn-dup-group').addEventListener('click', () => {
   rebuildAll();
 });
 
-document.getElementById('btn-ren-group').addEventListener('click', () => {
+document.getElementById('btn-ren-group').addEventListener('click', async () => {
   const part = getActivePart();
   if (!part) return;
-  const name = prompt('Rename part/group:', part.name);
+  const name = await showInputModal('Rename part/group:', part.name);
   if (name && name.trim()) {
     part.name = name.trim();
     rebuildUI();
@@ -2098,6 +2763,9 @@ function setMode(m) {
   if (state.mode === 'knife' && m !== 'knife' && state.knifePoints.length > 0) {
     state.knifePoints = [];
     syncKnifeUI();
+  }
+  if (state.mode === 'line' && m !== 'line' && state.linePoints.length > 0) {
+    state.linePoints = [];
   }
   state.mode = m;
   document.querySelectorAll('#select-modes .tool-btn[data-mode]').forEach(b => {
@@ -2569,7 +3237,7 @@ document.getElementById('btn-ref-delete').addEventListener('click', () => {
 // ---------- Knife Tool (Split Face) ----------
 function syncKnifeUI() {
   const n = state.knifePoints.length;
-  document.getElementById('btn-knife-apply').disabled = n < 2;
+  document.getElementById('btn-knife-apply').disabled = n < 1;
   document.getElementById('btn-knife-undo').disabled = n === 0;
   document.getElementById('btn-knife-cancel').disabled = n === 0;
   document.getElementById('knife-status').textContent = n > 0 ? `${n} pt${n > 1 ? 's' : ''}` : '';
@@ -2585,35 +3253,54 @@ function getKnifeSnapPoint(e) {
 
   const activeEntries = pickMeshes.filter(pm => pm.partId === part.id);
   const hits = raycaster.intersectObjects(activeEntries.map(pm => pm.mesh), false);
-  if (hits.length === 0) return null;
+  if (hits.length === 0) {
+    const pt = getSnappedPoint(e);
+    if (!pt) return null;
+    return { pos: [pt.x, pt.y, pt.z], faceIdx: -1, kind: 'Snap' };
+  }
 
   const hit = hits[0];
   const entry = activeEntries.find(pm => pm.mesh === hit.object);
   const fi = entry ? entry.triToFace[hit.faceIndex] : -1;
   const p = [hit.point.x, hit.point.y, hit.point.z];
   const snapVert = document.getElementById('snap-vert').checked;
+  const snapMid = document.getElementById('snap-mid')?.checked ?? false;
   const snapGrid = document.getElementById('snap-grid').checked;
   const gridStep = Math.max(1, parseFloat(document.getElementById('grid-step').value) || 10);
 
-  // 1. Snap to existing vertex of the hit face (or part)
-  const snapThresh = 6;
+  // 1. Snap to edge-face intersection, existing vertex, or edge/midpoint of the hit face
+  const snapThresh = Math.max(0.5, Math.min(20, getWorldUnitsPerPixel(hit.point) * 18));
   let bestPos = p;
   let kind = 'Face';
   const f = (fi >= 0 && fi < part.faces.length) ? part.faces[fi] : null;
   if (snapVert) {
-    let bestVD = snapThresh;
-    const vertList = f ? f : part.verts.map((_, i) => i);
-    for (const vi of vertList) {
-      const v = part.verts[vi];
-      const d = Math.hypot(v[0] - p[0], v[1] - p[1], v[2] - p[2]);
-      if (d < bestVD) {
-        bestVD = d;
-        bestPos = [v[0], v[1], v[2]];
-        kind = 'Vertex';
+    let bestID = snapThresh;
+    const interPts = getEdgeFaceIntersections();
+    for (let i = 0; i < interPts.length; i++) {
+      const ip = interPts[i];
+      const d = Math.hypot(ip[0] - p[0], ip[1] - p[1], ip[2] - p[2]);
+      if (d < bestID) {
+        bestID = d;
+        bestPos = [ip[0], ip[1], ip[2]];
+        kind = 'Intersection';
       }
     }
 
-    // 2. If not snapped to a vertex, snap to nearest edge (or edge midpoint) of the hit face
+    if (kind === 'Face') {
+      let bestVD = snapThresh;
+      const vertList = f ? f : part.verts.map((_, i) => i);
+      for (const vi of vertList) {
+        const v = part.verts[vi];
+        const d = Math.hypot(v[0] - p[0], v[1] - p[1], v[2] - p[2]);
+        if (d < bestVD) {
+          bestVD = d;
+          bestPos = [v[0], v[1], v[2]];
+          kind = 'Vertex';
+        }
+      }
+    }
+
+    // 2. If not snapped to an intersection or vertex, snap to nearest edge (or edge midpoint) of the hit face
     if (kind === 'Face' && f) {
       let bestED = snapThresh;
       for (let i = 0; i < f.length; i++) {
@@ -2625,13 +3312,13 @@ function getKnifeSnapPoint(e) {
         let t = ((p[0] - a[0]) * abx + (p[1] - a[1]) * aby + (p[2] - a[2]) * abz) / lenSq;
         t = Math.max(0, Math.min(1, t));
         // Slight magnetic snap to exact midpoint
-        if (Math.abs(t - 0.5) < 0.08) t = 0.5;
+        if (snapMid && Math.abs(t - 0.5) < 0.08) t = 0.5;
         const qx = a[0] + abx * t, qy = a[1] + aby * t, qz = a[2] + abz * t;
         const d = Math.hypot(p[0] - qx, p[1] - qy, p[2] - qz);
         if (d < bestED) {
           bestED = d;
           bestPos = [qx, qy, qz];
-          kind = t === 0.5 ? 'Edge Midpoint' : 'Edge';
+          kind = (snapMid && t === 0.5) ? 'Edge Midpoint' : 'Edge';
         }
       }
     }
@@ -2652,31 +3339,84 @@ function getKnifeSnapPoint(e) {
   return { pos: bestPos, faceIdx: fi, kind };
 }
 
+function findOrAddPartVert(part, pos, eps = 1e-3) {
+  for (let i = 0; i < part.verts.length; i++) {
+    const v = part.verts[i];
+    if (Math.hypot(v[0] - pos[0], v[1] - pos[1], v[2] - pos[2]) < eps) return i;
+  }
+  part.verts.push([pos[0], pos[1], pos[2]]);
+  return part.verts.length - 1;
+}
+
 function applyKnifeCut() {
   const part = getActivePart();
-  if (!part || state.knifePoints.length < 2) return;
+  if (!part || state.knifePoints.length < 1) return;
+  const pts = state.knifePoints;
   pushUndo();
-  const { cutsMade, newFaces } = knifeCutPart(part, state.knifePoints, 3.0);
+  if (pts.length >= 2) {
+    const { cutsMade, newFaces } = knifeCutPart(part, pts, 3.0);
+    if (cutsMade > 0) {
+      clampPartToMirrorSide(part);
+      state.knifePoints = [];
+      syncKnifeUI();
+      state.selectedFaces = new Set(newFaces);
+      rebuildAll();
+      setStatus(`Knife cut complete — split ${cutsMade} face(s) on ${part.name}.`);
+      return;
+    }
+  }
+  // No face splits: add vertex (1 pt), edge (2 pts), or face (3+ pts) directly to the active object
+  let msg = '';
+  if (pts.length === 1) {
+    const vi = findOrAddPartVert(part, pts[0].pos);
+    state.selectedVerts = new Set([vi]);
+    msg = `Added vertex #${vi} to ${part.name}.`;
+  } else if (pts.length === 2) {
+    const a = findOrAddPartVert(part, pts[0].pos);
+    const b = findOrAddPartVert(part, pts[1].pos);
+    if (a !== b) {
+      if (!part.looseEdges) part.looseEdges = [];
+      const exists = part.looseEdges.some(([u, v]) => (u === a && v === b) || (u === b && v === a));
+      if (!exists) part.looseEdges.push([a, b]);
+      msg = `Added edge to ${part.name}.`;
+    } else {
+      msg = `Points were identical — added vertex #${a} to ${part.name}.`;
+    }
+  } else {
+    const faceIdxList = [];
+    for (const kp of pts) {
+      const vi = findOrAddPartVert(part, kp.pos);
+      if (faceIdxList.length === 0 || faceIdxList[faceIdxList.length - 1] !== vi) {
+        faceIdxList.push(vi);
+      }
+    }
+    if (faceIdxList.length > 1 && faceIdxList[0] === faceIdxList[faceIdxList.length - 1]) {
+      faceIdxList.pop();
+    }
+    if (faceIdxList.length >= 3) {
+      part.faces.push(faceIdxList);
+      state.selectedFaces = new Set([part.faces.length - 1]);
+      msg = `Added face (${faceIdxList.length} verts) to ${part.name}.`;
+    } else if (faceIdxList.length === 2) {
+      if (!part.looseEdges) part.looseEdges = [];
+      part.looseEdges.push([faceIdxList[0], faceIdxList[1]]);
+      msg = `Added edge to ${part.name}.`;
+    } else {
+      msg = `Added vertex to ${part.name}.`;
+    }
+  }
   clampPartToMirrorSide(part);
   state.knifePoints = [];
   syncKnifeUI();
-  if (cutsMade > 0) {
-    state.selectedFaces = new Set(newFaces);
-    rebuildAll();
-    setStatus(`Knife cut complete — split ${cutsMade} face(s). Switch to Face mode (2) to extrude or edit.`);
-  } else {
-    // Revert no-op undo entry
-    if (state.undoStack.length > 0) state.undoStack.pop();
-    rebuildScene();
-    setStatus('Knife cut made no splits — start and end on edges or vertices of the same face.');
-  }
+  rebuildAll();
+  setStatus(msg);
 }
 
 function cancelKnife(silent = false) {
   state.knifePoints = [];
   syncKnifeUI();
   rebuildScene();
-  if (!silent) setStatus('Knife cut cancelled.');
+  if (!silent) setStatus('Knife cancelled.');
 }
 
 document.getElementById('btn-knife-apply').addEventListener('click', applyKnifeCut);
@@ -2687,21 +3427,31 @@ document.getElementById('btn-knife-undo').addEventListener('click', () => {
 });
 document.getElementById('btn-knife-cancel').addEventListener('click', () => cancelKnife(false));
 
-// ---------- Line Tool ----------
+// ---------- Line Tool (Always Creates New Object) ----------
 function closeLineShape() {
-  if (state.linePoints.length < 3) {
-    setStatus('Place at least 3 points before closing a shape.');
+  if (state.linePoints.length === 0) {
+    setStatus('Place 1 point for a reference vertex, 2 for an edge, or 3+ for a closed face (creates a new object).');
     return;
   }
   pushUndo();
-  const p = createFaceFromPoints(state.linePoints, 'Drawn Shape', state.colorCounter++);
+  const n = state.linePoints.length;
+  const label = n === 1 ? 'Ref Point' : (n === 2 ? 'Ref Edge' : 'Drawn Shape');
+  const p = createFaceFromPoints(state.linePoints, label, state.colorCounter++);
+  p.drawnFromTop = isTopView();
   state.parts.push(p);
   state.activePartId = p.id;
+  state.selectedPartIds = new Set([p.id]);
   state.linePoints = [];
-  setMode('face');
-  state.selectedFaces = new Set([0]);
-  rebuildAll();
-  setStatus('Created shape! Use Extrude Face to give it thickness.');
+  if (n >= 3) {
+    setMode('face');
+    state.selectedFaces = new Set([0]);
+    rebuildAll();
+    setStatus('Created new shape object! Use Extrude Face to give it thickness.');
+  } else {
+    setMode('object');
+    rebuildAll();
+    setStatus(n === 1 ? 'Created new reference point object.' : 'Created new reference edge object.');
+  }
 }
 
 document.getElementById('btn-line-close').addEventListener('click', closeLineShape);
@@ -2983,9 +3733,49 @@ canvas.addEventListener('pointerup', (e) => {
       const entry = vertPickMeshes.find(v => v.mesh === hits[0].object);
       if (entry) {
         commitTransformIfDirty();
-        if (!e.shiftKey) state.selectedVerts.clear();
-        state.selectedVerts.add(entry.vertIdx);
-        rebuildScene();
+        if (!e.shiftKey) {
+          state.alignVertPicks = [{ partId: entry.partId, vertIdx: entry.vertIdx }];
+          state.activePartId = entry.partId;
+        } else {
+          // Move to end if already picked so it becomes the latest (target) vertex
+          state.alignVertPicks = state.alignVertPicks.filter(
+            pk => !(pk.partId === entry.partId && pk.vertIdx === entry.vertIdx)
+          );
+          state.alignVertPicks.push({ partId: entry.partId, vertIdx: entry.vertIdx });
+        }
+        syncActiveSelectedVerts();
+        rebuildAll();
+      }
+    }
+    return;
+  }
+
+  if (state.mode === 'face') {
+    const activePick = pickMeshes.filter(pm => pm.partId === state.activePartId);
+    const hits = raycaster.intersectObjects(activePick.map(pm => pm.mesh), false);
+    if (hits.length > 0) {
+      // Deduplicate hit faces in depth order so repeated clicks at the same spot cycle through stacked faces
+      const hitFaces = [];
+      for (const h of hits) {
+        const entry = activePick.find(pm => pm.mesh === h.object);
+        if (!entry) continue;
+        const fi = entry.triToFace[h.faceIndex];
+        if (fi !== undefined && !hitFaces.includes(fi)) hitFaces.push(fi);
+      }
+      if (hitFaces.length > 0) {
+        commitTransformIfDirty();
+        let chosen = hitFaces[0];
+        if (!e.shiftKey && state.selectedFaces.size === 1) {
+          const cur = [...state.selectedFaces][0];
+          const idx = hitFaces.indexOf(cur);
+          if (idx >= 0 && hitFaces.length > 1) {
+            chosen = hitFaces[(idx + 1) % hitFaces.length];
+          }
+        }
+        if (!e.shiftKey) state.selectedFaces.clear();
+        if (e.shiftKey && state.selectedFaces.has(chosen)) state.selectedFaces.delete(chosen);
+        else state.selectedFaces.add(chosen);
+        rebuildAll();
       }
     }
     return;
@@ -2997,11 +3787,22 @@ canvas.addEventListener('pointerup', (e) => {
     const entry = pickMeshes.find(pm => pm.mesh === hit.object);
     if (!entry) return;
     commitTransformIfDirty();
-    state.activePartId = entry.partId;
-    if (state.mode === 'face') {
-      const fi = entry.triToFace[hit.faceIndex];
-      if (!e.shiftKey) state.selectedFaces.clear();
-      if (fi !== undefined) state.selectedFaces.add(fi);
+    if (state.mode === 'object' && e.shiftKey) {
+      if (state.activePartId) state.selectedPartIds.add(state.activePartId);
+      if (state.selectedPartIds.has(entry.partId) && state.selectedPartIds.size > 1) {
+        state.selectedPartIds.delete(entry.partId);
+        if (state.activePartId === entry.partId) {
+          state.activePartId = [...state.selectedPartIds][0] || null;
+        }
+      } else {
+        state.selectedPartIds.add(entry.partId);
+        state.activePartId = entry.partId;
+      }
+      state.alignVertPicks = state.alignVertPicks.filter(pk => isPartSelected(pk.partId));
+      syncActiveSelectedVerts();
+    } else {
+      state.activePartId = entry.partId;
+      state.selectedPartIds = new Set([entry.partId]);
     }
     rebuildAll();
   }
@@ -3065,9 +3866,11 @@ window.addEventListener('keydown', (e) => {
   else if (e.key.toLowerCase() === 'm') setMode('measure');
   else if (e.key.toLowerCase() === 'n') alignPerpendicularToFace();
   else if (e.key.toLowerCase() === 'v') toggleSolidView();
+  else if (e.key.toLowerCase() === 'x') toggleXrayView();
   else if (e.key.toLowerCase() === 'f') fillSelectedEdges();
   else if (e.key === 'Enter') {
-    if (state.mode === 'knife' && state.knifePoints.length >= 2) { e.preventDefault(); applyKnifeCut(); }
+    if (state.mode === 'knife' && state.knifePoints.length >= 1) { e.preventDefault(); applyKnifeCut(); }
+    else if (state.mode === 'line' && state.linePoints.length >= 1) { e.preventDefault(); closeLineShape(); }
     else if (state.rotOp) { e.preventDefault(); applyRotOp(); }
     else if (state.stampOp) { e.preventDefault(); applyStampOp(); }
     else if (state.faceOp) { e.preventDefault(); applyFaceOp(); }
@@ -3077,6 +3880,7 @@ window.addEventListener('keydown', (e) => {
     if (state.refCalib) { e.preventDefault(); cancelRefCalib(false); }
     else if (state.mode === 'measure' && state.measurePoints.length > 0) { e.preventDefault(); clearMeasure(); }
     else if (state.mode === 'knife' && state.knifePoints.length > 0) { e.preventDefault(); cancelKnife(false); }
+    else if (state.mode === 'line' && state.linePoints.length > 0) { e.preventDefault(); state.linePoints = []; rebuildScene(); setStatus('Line tool cleared.'); }
     else if (state.rotOp) { e.preventDefault(); cancelRotOp(false); }
     else if (state.stampOp) { e.preventDefault(); cancelStampOp(false); }
     else if (state.faceOp) { e.preventDefault(); cancelFaceOp(false); }
@@ -3094,6 +3898,17 @@ function toggleSolidView() {
     : 'Edit display mode — full mesh edges and twist highlights.');
 }
 document.getElementById('btn-solid-view').addEventListener('click', toggleSolidView);
+
+function toggleXrayView() {
+  state.xray = !state.xray;
+  const btn = document.getElementById('btn-xray-view');
+  if (btn) btn.classList.toggle('active', state.xray);
+  rebuildScene();
+  setStatus(state.xray
+    ? 'X-Ray mode ON — see and select faces inside other objects (click again to cycle stacked faces).'
+    : 'X-Ray mode OFF.');
+}
+document.getElementById('btn-xray-view').addEventListener('click', toggleXrayView);
 
 document.getElementById('btn-undo').addEventListener('click', undo);
 document.getElementById('btn-redo').addEventListener('click', redo);
@@ -3747,6 +4562,7 @@ window.addEventListener('resize', resize);
 function animate() {
   requestAnimationFrame(animate);
   controls.update();
+  updateScreenSizedMarkers();
   renderer.render(scene, camera);
 }
 
