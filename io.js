@@ -11,7 +11,7 @@ function sanitizeName(name, fallback = 'Part') {
 export function exportPartsToSTL(parts) {
   const tris = [];
   for (const part of parts) {
-    if (!part || !part.verts || !part.faces) continue;
+    if (!part || part.refImage || !part.verts || !part.faces) continue;
     const verts = part.verts;
     for (const f of part.faces) {
       if (!f || f.length < 3) continue;
@@ -179,7 +179,7 @@ export function exportPartsToOBJ(parts) {
 
   for (let pi = 0; pi < parts.length; pi++) {
     const part = parts[pi];
-    if (!part || !part.verts || !part.faces) continue;
+    if (!part || part.refImage || !part.verts || !part.faces) continue;
 
     lines.push(`o ${sanitizeName(part.name, `Part_${pi + 1}`)}`);
 
@@ -445,8 +445,15 @@ export function serializeProject(state, { customStamps = [] } = {}) {
       mirror: p.mirror ? { ...p.mirror } : { enabled: false, axis: 'z' },
       seams: Array.isArray(p.seams) ? [...p.seams] : [],
       uv: p.uv || null,
+      refImage: p.refImage ? {
+        orient: p.refImage.orient || 'side',
+        aspect: Number(p.refImage.aspect) || 1.5,
+        opacity: Number.isFinite(Number(p.refImage.opacity)) ? Number(p.refImage.opacity) : 0.55,
+        dataUrl: p.refImage.dataUrl || null
+      } : null,
       verts: p.verts.map(v => [v[0], v[1], v[2]]),
-      faces: p.faces.map(f => [...f])
+      faces: p.faces.map(f => [...f]),
+      looseEdges: Array.isArray(p.looseEdges) ? p.looseEdges.map(([a, b]) => [a, b]) : []
     })),
     paintLayers,
     customStamps: normalizedStamps
@@ -474,8 +481,15 @@ export function deserializeProject(jsonText) {
       : { enabled: false, axis: 'z' },
     seams: Array.isArray(p.seams) ? [...p.seams] : [],
     uv: p.uv || null,
+    refImage: p.refImage && typeof p.refImage === 'object' ? {
+      orient: p.refImage.orient || 'side',
+      aspect: Number(p.refImage.aspect) || 1.5,
+      opacity: Number.isFinite(Number(p.refImage.opacity)) ? Number(p.refImage.opacity) : 0.55,
+      dataUrl: p.refImage.dataUrl || null
+    } : null,
     verts: Array.isArray(p.verts) ? p.verts.map(v => [Number(v[0]) || 0, Number(v[1]) || 0, Number(v[2]) || 0]) : [],
-    faces: Array.isArray(p.faces) ? p.faces.map(f => f.map(Number)) : []
+    faces: Array.isArray(p.faces) ? p.faces.map(f => f.map(Number)) : [],
+    looseEdges: Array.isArray(p.looseEdges) ? p.looseEdges.map(([a, b]) => [Number(a), Number(b)]) : []
   }));
 
   const customStamps = Array.isArray(data.customStamps)

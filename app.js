@@ -27,6 +27,7 @@ import {
   stampShapeOnFace,
   knifeCutPart,
   loopCutPart,
+  previewLoopCut,
   evaluateMirroredPart,
   buildMirroredGhostPart,
   slicePartForMirror,
@@ -35,7 +36,8 @@ import {
   combineParts,
   splitSelectionToPart,
   booleanOp,
-  fillFaceFromEdges
+  fillFaceFromEdges,
+  smoothPartSelection
 } from './engine.js';
 import { initDevLog, devLog } from './devlog.js';
 import {
@@ -227,6 +229,21 @@ rotGizmoGroup.add(rotAxisBar);
 // Dynamic Groups
 const refImageGroup = new THREE.Group();
 scene.add(refImageGroup);
+const refImageTextures = new Map(); // dataUrl -> THREE.Texture
+const refImageMeshes = new Map();   // partId -> THREE.Mesh (for 2-Pt Scale calibration raycast only)
+
+function getRefImageTexture(dataUrl) {
+  if (!dataUrl) return null;
+  if (refImageTextures.has(dataUrl)) return refImageTextures.get(dataUrl);
+  const tex = new THREE.TextureLoader().load(dataUrl, () => {
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    rebuildScene();
+  });
+  tex.colorSpace = THREE.SRGBColorSpace;
+  refImageTextures.set(dataUrl, tex);
+  return tex;
+}
 
 const refCalibGroup = new THREE.Group();
 scene.add(refCalibGroup);
@@ -262,6 +279,14 @@ const loopPlaneMesh = new THREE.Mesh(
 );
 loopPlaneMesh.visible = false;
 scene.add(loopPlaneMesh);
+
+const loopPreviewLines = new THREE.LineSegments(
+  new THREE.BufferGeometry(),
+  new THREE.LineBasicMaterial({ color: 0x38bdf8, depthTest: false })
+);
+loopPreviewLines.renderOrder = 998;
+loopPreviewLines.visible = false;
+scene.add(loopPreviewLines);
 
 // Ground raycast plane
 const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
@@ -457,6 +482,13 @@ function buildEdgeLines(part, color = 0x111827) {
       pts.push(a[0], a[1], a[2], b[0], b[1], b[2]);
     }
   }
+  if (Array.isArray(part.looseEdges)) {
+    for (const [ai, bi] of part.looseEdges) {
+      const a = part.verts[ai];
+      const b = part.verts[bi];
+      if (a && b) pts.push(a[0], a[1], a[2], b[0], b[1], b[2]);
+    }
+  }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
   return new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color }));
@@ -482,11 +514,36 @@ function rebuildScene() {
   vertPickMeshes = [];
   screenSizedMarkers = [];
   cachedIntersections = null;
+  refImageMeshes.clear();
 
   for (const part of state.parts) {
     if (!part.visible) continue;
     const isActive = part.id === state.activePartId;
     const isMirrored = !!(part.mirror && part.mirror.enabled);
+
+    // Reference Image Plane object: rendered in 3D, NOT added to pickMeshes (only selectable via sidebar Objects list)
+    if (part.refImage) {
+      const { geo } = buildThreeGeometry(part);
+      const tex = getRefImageTexture(part.refImage.dataUrl);
+      const mat = new THREE.MeshBasicMaterial({
+        map: tex,
+        color: tex ? 0xffffff : 0x64748b,
+        transparent: true,
+        opacity: Number.isFinite(part.refImage.opacity) ? part.refImage.opacity : 0.55,
+        side: THREE.DoubleSide,
+        depthWrite: false
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.renderOrder = -1;
+      meshGroup.add(mesh);
+      refImageMeshes.set(part.id, mesh);
+      if (isActive || isPartSelected(part.id)) {
+        const border = buildEdgeLines(part, isActive ? 0x38bdf8 : 0x93c5fd);
+        border.renderOrder = 2;
+        overlayGroup.add(border);
+      }
+      continue;
+    }
 
     // Editable half (or full part when not mirrored)
     const { geo, triToFace } = buildThreeGeometry(part);
@@ -551,6 +608,18 @@ function rebuildScene() {
         new THREE.LineBasicMaterial({ color: isActive ? 0x1e293b : 0x0f172a, transparent: true, opacity: 0.75 })
       );
       meshGroup.add(featEdges);
+      if (Array.isArray(part.looseEdges) && part.looseEdges.length > 0) {
+        const lPts = [];
+        for (const [ai, bi] of part.looseEdges) {
+          const a = part.verts[ai], b = part.verts[bi];
+          if (a && b) lPts.push(a[0], a[1], a[2], b[0], b[1], b[2]);
+        }
+        if (lPts.length > 0) {
+          const lGeo = new THREE.BufferGeometry();
+          lGeo.setAttribute('position', new THREE.Float32BufferAttribute(lPts, 3));
+          meshGroup.add(new THREE.LineSegments(lGeo, new THREE.LineBasicMaterial({ color: isActive ? 0x93c5fd : 0x34d399 })));
+        }
+      }
     } else {
       const edgeColor = isActive ? 0x93c5fd : (isPartSelected(part.id) ? 0x38bdf8 : (isWireOnly ? 0x34d399 : 0x1e293b));
       const edges = buildEdgeLines(part, edgeColor);
@@ -700,9 +769,7 @@ function rebuildScene() {
       const seen = new Set();
       const upVec = new THREE.Vector3(0, 1, 0);
       const edgeHitMat = new THREE.MeshBasicMaterial({ visible: false });
-      for (const f of part.faces) {
-        for (let i = 0; i < f.length; i++) {
-          const a = f[i], b = f[(i + 1) % f.length];
+      const addSelectableEdge = (a, b) => {
           const key = a < b ? `${a}-${b}` : `${b}-${a}`;
           if (seen.has(key)) continue;
           seen.add(key);
@@ -731,7 +798,14 @@ function rebuildScene() {
           hitCyl.quaternion.copy(quat);
           overlayGroup.add(hitCyl);
           edgePickMeshes.push({ mesh: hitCyl, partId: part.id, edgeKey: key });
+      };
+      for (const f of part.faces) {
+        for (let i = 0; i < f.length; i++) {
+          addSelectableEdge(f[i], f[(i + 1) % f.length]);
         }
+      }
+      if (Array.isArray(part.looseEdges)) {
+        for (const [a, b] of part.looseEdges) addSelectableEdge(a, b);
       }
     }
 
@@ -803,15 +877,41 @@ function rebuildScene() {
   updateSelectionIndicator();
 }
 
+function getLoopCutSeedEdge() {
+  if (state.mode === 'edge' && state.selectedEdges.size === 1) {
+    return [...state.selectedEdges][0];
+  }
+  return null;
+}
+
 function updateLoopPreview() {
   const show = document.getElementById('loop-preview').checked;
   const part = getActivePart();
   if (!show || !part) {
     loopPlaneMesh.visible = false;
+    loopPreviewLines.visible = false;
     return;
   }
   const axis = document.getElementById('loop-axis').value;
   const frac = parseFloat(document.getElementById('sl-loop-pos').value) / 100;
+  const seedEdge = getLoopCutSeedEdge();
+  const prev = previewLoopCut(part, axis, frac, seedEdge);
+
+  if (prev && prev.segments.length > 0) {
+    loopPlaneMesh.visible = false;
+    const positions = [];
+    for (const [a, b] of prev.segments) {
+      positions.push(a[0], a[1], a[2], b[0], b[1], b[2]);
+    }
+    loopPreviewLines.geometry.dispose();
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    loopPreviewLines.geometry = geom;
+    loopPreviewLines.visible = true;
+    return;
+  }
+
+  loopPreviewLines.visible = false;
   const bb = getBoundingBox(part);
   const sx = Math.max(bb.max[0] - bb.min[0], 20) * 1.25;
   const sy = Math.max(bb.max[1] - bb.min[1], 20) * 1.25;
@@ -849,11 +949,14 @@ function rebuildUI() {
     const isSel = !isAct && state.selectedPartIds.has(p.id);
     item.className = 'group-item' + (isAct ? ' active' : '') + (isSel ? ' selected' : '');
     const hexColor = '#' + new THREE.Color(p.color ?? 0x60a5fa).getHexString();
+    const metaText = p.refImage
+      ? `🖼 ${p.refImage.orient || 'ref'}`
+      : `${p.mirror.enabled ? '⇄ ' : ''}${p.faces.length}f`;
     item.innerHTML = `
       <button class="g-vis ${p.visible ? 'on' : ''}" title="Show / Hide">${p.visible ? '👁' : '✕'}</button>
-      <input type="color" class="g-color" value="${hexColor}" title="Part Color" />
+      ${p.refImage ? '<span style="font-size:12px;width:18px;text-align:center;" title="Reference Image">🖼</span>' : `<input type="color" class="g-color" value="${hexColor}" title="Part Color" />`}
       <span class="g-name">${p.name}</span>
-      <span class="g-meta">${p.mirror.enabled ? '⇄ ' : ''}${p.faces.length}f</span>
+      <span class="g-meta">${metaText}</span>
     `;
     item.querySelector('.g-vis').addEventListener('click', (e) => {
       e.stopPropagation();
@@ -861,23 +964,25 @@ function rebuildUI() {
       rebuildAll();
     });
     const colorInput = item.querySelector('.g-color');
-    let colorUndoPushed = false;
-    colorInput.addEventListener('click', (e) => e.stopPropagation());
-    colorInput.addEventListener('input', (e) => {
-      e.stopPropagation();
-      if (!colorUndoPushed) {
-        pushUndo();
-        colorUndoPushed = true;
-      }
-      p.color = e.target.value;
-      rebuildScene();
-    });
-    colorInput.addEventListener('change', (e) => {
-      e.stopPropagation();
-      colorUndoPushed = false;
-      p.color = e.target.value;
-      rebuildScene();
-    });
+    if (colorInput) {
+      let colorUndoPushed = false;
+      colorInput.addEventListener('click', (e) => e.stopPropagation());
+      colorInput.addEventListener('input', (e) => {
+        e.stopPropagation();
+        if (!colorUndoPushed) {
+          pushUndo();
+          colorUndoPushed = true;
+        }
+        p.color = e.target.value;
+        rebuildScene();
+      });
+      colorInput.addEventListener('change', (e) => {
+        e.stopPropagation();
+        colorUndoPushed = false;
+        p.color = e.target.value;
+        rebuildScene();
+      });
+    }
     item.addEventListener('click', (e) => {
       commitTransformIfDirty();
       if (e.shiftKey) {
@@ -1078,6 +1183,90 @@ function updateInspector() {
     kindEl.textContent = 'None';
     badgeEl.textContent = '';
     body.innerHTML = '<div class="insp-label">No active object.</div>';
+    return;
+  }
+
+  // Reference Image Plane object inspector (always shown regardless of sub-element mode)
+  if (part.refImage) {
+    kindEl.textContent = 'Reference Image';
+    badgeEl.textContent = (part.refImage.orient || 'ref').toUpperCase();
+    const bb = getBoundingBox(part);
+    const sx = bb.max[0] - bb.min[0];
+    const sy = bb.max[1] - bb.min[1];
+    const sz = bb.max[2] - bb.min[2];
+    const safeName = String(part.name || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+    const opVal = Number.isFinite(part.refImage.opacity) ? part.refImage.opacity : 0.55;
+    body.innerHTML = `
+      <div class="insp-input-row">
+        <span class="insp-label">Name</span>
+        <input type="text" id="insp-obj-name" value="${safeName}" />
+      </div>
+      <div class="insp-row"><span class="insp-label">Size (X×Y×Z)</span><span class="insp-val hi">${sx.toFixed(1)} × ${sy.toFixed(1)} × ${sz.toFixed(1)} mm</span></div>
+      <div class="insp-row"><span class="insp-label">Center</span></div>
+      <div class="insp-xyz">
+        <label class="axis-x">X<input type="number" id="insp-ocx" step="0.5" value="${Number(bb.center[0].toFixed(2))}" /></label>
+        <label class="axis-y">Y<input type="number" id="insp-ocy" step="0.5" value="${Number(bb.center[1].toFixed(2))}" /></label>
+        <label class="axis-z">Z<input type="number" id="insp-ocz" step="0.5" value="${Number(bb.center[2].toFixed(2))}" /></label>
+      </div>
+      <div class="btn-row"><button class="mini-btn ok" id="btn-insp-obj-center">Set Center</button></div>
+      <div class="sl-row" style="margin-top:8px;">
+        <label>Opacity</label>
+        <input type="range" id="insp-ref-opacity" min="0.05" max="1" step="0.05" value="${opVal}" />
+        <input type="number" id="insp-ref-opacity-num" min="0.05" max="1" step="0.05" value="${opVal}" style="width:52px;" />
+      </div>
+      <div class="btn-row" style="margin-top:8px;">
+        <button class="mini-btn accent" id="btn-insp-ref-calib" title="Click 2 points on the image and enter real mm distance">📏 2-Pt Scale</button>
+        <button class="mini-btn" id="btn-insp-ref-view" title="Snap camera to this plane's Orthographic view">View</button>
+      </div>
+      <div class="insp-label" style="margin-top:6px; font-size:10px; color:#94a3b8;">Selectable only from the Objects list. Use Duplicate to reuse a 3-view image in Top / Side / Front views, and Transform sliders to move, scale, or rotate.</div>`;
+
+    const nameInput = body.querySelector('#insp-obj-name');
+    const doRename = () => {
+      const next = nameInput.value.trim();
+      if (!next || next === part.name) { nameInput.value = part.name; return; }
+      pushUndo();
+      part.name = next;
+      rebuildUI();
+      setStatus(`Renamed to "${next}".`);
+    };
+    nameInput.addEventListener('change', doRename);
+    nameInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { doRename(); nameInput.blur(); } });
+
+    const doCenter = () => {
+      const nx = parseFloat(body.querySelector('#insp-ocx').value);
+      const ny = parseFloat(body.querySelector('#insp-ocy').value);
+      const nz = parseFloat(body.querySelector('#insp-ocz').value);
+      if (!Number.isFinite(nx) || !Number.isFinite(ny) || !Number.isFinite(nz)) return;
+      const dx = nx - bb.center[0], dy = ny - bb.center[1], dz = nz - bb.center[2];
+      if (Math.abs(dx) < 1e-6 && Math.abs(dy) < 1e-6 && Math.abs(dz) < 1e-6) return;
+      pushUndo();
+      for (const v of part.verts) { v[0] += dx; v[1] += dy; v[2] += dz; }
+      rebuildAll();
+      setStatus(`Moved "${part.name}" center to (${nx.toFixed(1)}, ${ny.toFixed(1)}, ${nz.toFixed(1)}).`);
+    };
+    body.querySelector('#btn-insp-obj-center').addEventListener('click', doCenter);
+    ['#insp-ocx', '#insp-ocy', '#insp-ocz'].forEach(sel => {
+      body.querySelector(sel).addEventListener('keydown', (e) => { if (e.key === 'Enter') doCenter(); });
+    });
+
+    const opRange = body.querySelector('#insp-ref-opacity');
+    const opNum = body.querySelector('#insp-ref-opacity-num');
+    const setOp = (v) => {
+      const clamped = Math.max(0.05, Math.min(1, Number(v) || 0.55));
+      part.refImage.opacity = clamped;
+      opRange.value = clamped;
+      opNum.value = clamped;
+      rebuildScene();
+    };
+    opRange.addEventListener('input', () => setOp(opRange.value));
+    opNum.addEventListener('input', () => setOp(opNum.value));
+
+    body.querySelector('#btn-insp-ref-calib').addEventListener('click', () => startRefCalib(part));
+    body.querySelector('#btn-insp-ref-view').addEventListener('click', () => {
+      if (part.refImage.orient === 'top') setCameraView('top');
+      else if (part.refImage.orient === 'front') setCameraView('front');
+      else setCameraView('right');
+    });
     return;
   }
 
@@ -1699,16 +1888,34 @@ function getCurrentSelectionSet() {
 function applyTransformPreview() {
   if (state.faceOp) cancelFaceOp(true);
   if (state.rotOp) cancelRotOp(true);
-  const part = getActivePart();
-  if (!part) return;
-  if (!state.xfBasePart) {
-    state.xfBasePart = clonePart(part);
+  const targetParts = state.mode === 'object'
+    ? getSelectedParts()
+    : (getActivePart() ? [getActivePart()] : []);
+  if (!targetParts.length) return;
+  if (!state.xfBaseParts || !state.xfBaseParts.length) {
+    state.xfBaseParts = targetParts.map(p => clonePart(p));
+    state.xfBasePart = state.xfBaseParts[0];
   }
   const sel = getCurrentSelectionSet();
-  const updated = applyTransformToSelection(state.xfBasePart, state.mode, sel, state.xf);
-  clampPartToMirrorSide(updated);
-  const idx = state.parts.findIndex(p => p.id === part.id);
-  state.parts[idx] = updated;
+
+  let sharedPivot = null;
+  if (state.mode === 'object' && state.xfBaseParts.length > 1) {
+    let cx = 0, cy = 0, cz = 0, n = 0;
+    for (const bp of state.xfBaseParts) {
+      for (const v of bp.verts) {
+        cx += v[0]; cy += v[1]; cz += v[2]; n++;
+      }
+    }
+    if (n > 0) sharedPivot = [cx / n, cy / n, cz / n];
+  }
+
+  for (const bp of state.xfBaseParts) {
+    const xfMode = bp.refImage ? 'object' : state.mode;
+    const updated = applyTransformToSelection(bp, xfMode, sel, state.xf, sharedPivot);
+    clampPartToMirrorSide(updated);
+    const idx = state.parts.findIndex(p => p.id === bp.id);
+    if (idx >= 0) state.parts[idx] = updated;
+  }
   syncTransformButtons();
   rebuildScene();
 }
@@ -1716,16 +1923,20 @@ function applyTransformPreview() {
 function commitTransformIfDirty() {
   if (state.faceOp) cancelFaceOp(true);
   if (state.rotOp) cancelRotOp(true);
-  if (state.xfBasePart) {
-    // Push the clean pre-transform state onto Undo stack before finalizing
-    const currentPart = getActivePart();
-    const idx = state.parts.findIndex(p => p.id === state.xfBasePart.id);
-    if (idx >= 0 && currentPart) {
-      const finalPart = state.parts[idx];
-      state.parts[idx] = state.xfBasePart;
-      pushUndo();
-      state.parts[idx] = finalPart;
+  if (state.xfBaseParts && state.xfBaseParts.length) {
+    const finals = [];
+    for (const bp of state.xfBaseParts) {
+      const idx = state.parts.findIndex(p => p.id === bp.id);
+      if (idx >= 0) {
+        finals.push({ idx, part: state.parts[idx] });
+        state.parts[idx] = bp;
+      }
     }
+    if (finals.length) {
+      pushUndo();
+      for (const f of finals) state.parts[f.idx] = f.part;
+    }
+    state.xfBaseParts = null;
     state.xfBasePart = null;
     resetTransformSliders();
     rebuildAll();
@@ -1735,9 +1946,13 @@ function commitTransformIfDirty() {
 }
 
 function cancelTransform(silent = false) {
-  if (state.xfBasePart) {
-    const idx = state.parts.findIndex(p => p.id === state.xfBasePart.id);
-    if (idx >= 0) state.parts[idx] = clonePart(state.xfBasePart);
+  if (state.xfBaseParts && state.xfBaseParts.length) {
+    for (const bp of state.xfBaseParts) {
+      const idx = state.parts.findIndex(p => p.id === bp.id);
+      if (idx >= 0) state.parts[idx] = clonePart(bp);
+    }
+    state.xfBaseParts = null;
+    state.xfBasePart = null;
   }
   resetTransformSliders();
   rebuildScene();
@@ -2446,7 +2661,8 @@ document.getElementById('btn-apply-loop').addEventListener('click', () => {
   pushUndo();
   const axis = document.getElementById('loop-axis').value;
   const frac = parseFloat(slLoopPos.value) / 100;
-  loopCutPart(part, axis, frac);
+  const seedEdge = getLoopCutSeedEdge();
+  loopCutPart(part, axis, frac, seedEdge);
   chkLoopPreview.checked = false;
   state.selectedFaces.clear();
   state.selectedVerts.clear();
@@ -2911,6 +3127,34 @@ function fillSelectedEdges() {
 
 document.getElementById('btn-fill-face').addEventListener('click', fillSelectedEdges);
 
+function smoothSelectedGeometry() {
+  const part = getActivePart();
+  if (!part || part.refImage) {
+    setStatus('Select a 3D object or faces to smooth.');
+    return;
+  }
+  commitTransformIfDirty();
+  let selSet = null;
+  if (state.mode === 'face') selSet = state.selectedFaces;
+  else if (state.mode === 'edge') selSet = state.selectedEdges;
+  else if (state.mode === 'vertex') selSet = state.selectedVerts;
+
+  pushUndo();
+  const res = smoothPartSelection(part, state.mode, selSet, 0.3);
+  if (!res.ok) {
+    state.undoStack.pop();
+    setStatus('Nothing to smooth.');
+    return;
+  }
+  rebuildScene();
+  const scope = (state.mode === 'object' || !selSet || selSet.size === 0)
+    ? `"${part.name}"`
+    : `${selSet.size} selected ${state.mode}(s)`;
+  setStatus(`Smoothed ${scope} (${res.count} verts) — tap Smooth again for more.`);
+}
+
+document.getElementById('btn-smooth').addEventListener('click', smoothSelectedGeometry);
+
 function updateOrthoFrustum() {
   const wrap = document.getElementById('viewport-wrap');
   const w = Math.max(wrap.clientWidth, 1);
@@ -3020,10 +3264,6 @@ document.getElementById('btn-perp-face').addEventListener('click', alignPerpendi
 let pendingRefOrient = 'side';
 const refFileInput = document.getElementById('ref-file-input');
 
-function getActiveRef() {
-  return state.refImages.find(r => r.id === state.activeRefId) || null;
-}
-
 function clearRefCalibVisuals() {
   while (refCalibGroup.children.length) refCalibGroup.remove(refCalibGroup.children[0]);
 }
@@ -3048,11 +3288,27 @@ function updateRefCalibVisuals() {
   }
 }
 
+function startRefCalib(part) {
+  if (!part || !part.refImage) return;
+  if (!part.visible) {
+    part.visible = true;
+    rebuildAll();
+  }
+  state.refCalib = { partId: part.id, pts: [], measured: 0 };
+  clearRefCalibVisuals();
+  const box = document.getElementById('ref-calib-box');
+  if (box) box.style.display = 'none';
+  const st = document.getElementById('ref-status');
+  if (st) st.textContent = 'Pick Pt 1';
+  setStatus(`2-Pt Scale: Click Point 1 on "${part.name}" reference image.`);
+}
+
 function cancelRefCalib(silent = false) {
   if (!state.refCalib) return;
   state.refCalib = null;
   clearRefCalibVisuals();
-  document.getElementById('ref-status').textContent = '';
+  const st = document.getElementById('ref-status');
+  if (st) st.textContent = '';
   const box = document.getElementById('ref-calib-box');
   if (box) box.style.display = 'none';
   if (!silent) setStatus('Reference image calibration cancelled.');
@@ -3060,144 +3316,103 @@ function cancelRefCalib(silent = false) {
 
 function applyRefCalib() {
   if (!state.refCalib || !state.refCalib.measured) return;
-  const ref = state.refImages.find(r => r.id === state.refCalib.refId);
-  if (!ref) { cancelRefCalib(true); return; }
+  const part = state.parts.find(p => p.id === state.refCalib.partId && p.refImage);
+  if (!part) { cancelRefCalib(true); return; }
   const targetMm = parseFloat(document.getElementById('ref-calib-mm').value);
   if (!Number.isFinite(targetMm) || targetMm <= 0) {
     setStatus('Enter a valid positive distance in mm.');
     return;
   }
   const ratio = targetMm / state.refCalib.measured;
-  ref.width = ref.width * ratio;
-  applyRefTransform(ref);
-  syncRefControls();
-  setStatus(`Scaled "${ref.name}" by ${ratio.toFixed(3)}× (width now ${ref.width.toFixed(1)} mm).`);
+  pushUndo();
+  const bb = getBoundingBox(part);
+  const cx = bb.center[0], cy = bb.center[1], cz = bb.center[2];
+  for (const v of part.verts) {
+    v[0] = cx + (v[0] - cx) * ratio;
+    v[1] = cy + (v[1] - cy) * ratio;
+    v[2] = cz + (v[2] - cz) * ratio;
+  }
+  rebuildAll();
+  setStatus(`Scaled "${part.name}" by ${ratio.toFixed(3)}×.`);
   cancelRefCalib(true);
 }
 
-function applyRefTransform(ref) {
-  if (!ref || !ref.mesh) return;
-  const h = ref.width / Math.max(ref.aspect, 0.01);
-  ref.mesh.scale.set(ref.width, h, 1);
-  ref.mesh.position.set(ref.pos[0], ref.pos[1], ref.pos[2]);
-  ref.mesh.material.opacity = ref.opacity;
-  ref.mesh.visible = ref.visible;
-}
-
-function renderRefList() {
-  const list = document.getElementById('ref-list');
-  list.innerHTML = '';
-  for (const r of state.refImages) {
-    const row = document.createElement('div');
-    row.className = 'ref-item' + (r.id === state.activeRefId ? ' active' : '');
-    const visBtn = document.createElement('button');
-    visBtn.className = 'ref-vis' + (r.visible ? ' on' : '');
-    visBtn.textContent = r.visible ? '👁' : '◌';
-    visBtn.title = 'Toggle visibility';
-    visBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      r.visible = !r.visible;
-      applyRefTransform(r);
-      renderRefList();
-    });
-    const nameEl = document.createElement('span');
-    nameEl.className = 'ref-name';
-    nameEl.textContent = r.name;
-    const tagEl = document.createElement('span');
-    tagEl.className = 'ref-tag';
-    tagEl.textContent = r.orient;
-    row.append(visBtn, nameEl, tagEl);
-    row.addEventListener('click', () => {
-      state.activeRefId = r.id;
-      syncRefControls();
-      renderRefList();
-    });
-    list.appendChild(row);
-  }
-  syncRefControls();
-}
-
-function syncRefControls() {
-  const ref = getActiveRef();
-  const box = document.getElementById('ref-controls');
-  if (!ref) {
-    box.style.display = 'none';
-    return;
-  }
-  box.style.display = 'block';
-  document.getElementById('ref-opacity').value = ref.opacity;
-  document.getElementById('ref-opacity-num').value = ref.opacity;
-  const wInput = document.getElementById('ref-width');
-  if (ref.width > Number(wInput.max)) wInput.max = Math.ceil(ref.width * 1.5);
-  wInput.value = Math.round(ref.width);
-  document.getElementById('ref-width-num').value = Number(ref.width.toFixed(1));
-  document.getElementById('ref-pos-x').value = Number(ref.pos[0].toFixed(1));
-  document.getElementById('ref-pos-y').value = Number(ref.pos[1].toFixed(1));
-  document.getElementById('ref-pos-z').value = Number(ref.pos[2].toFixed(1));
-}
-
 function addReferenceImage(file, orient) {
-  const url = URL.createObjectURL(file);
-  const loader = new THREE.TextureLoader();
-  loader.load(url, (tex) => {
-    tex.colorSpace = THREE.SRGBColorSpace;
-    const img = tex.image;
-    const aspect = (img && img.width && img.height) ? (img.width / img.height) : 1.5;
-    const mat = new THREE.MeshBasicMaterial({
-      map: tex,
-      transparent: true,
-      opacity: 0.55,
-      side: THREE.DoubleSide,
-      depthWrite: false
-    });
-    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), mat);
-    mesh.renderOrder = -1;
+  const reader = new FileReader();
+  reader.onload = () => {
+    const dataUrl = reader.result;
+    const img = new Image();
+    img.onload = () => {
+      const aspect = (img.width && img.height) ? (img.width / img.height) : 1.5;
+      const w = 300;
+      const h = w / Math.max(aspect, 0.01);
+      const hw = w / 2;
+      const hh = h / 2;
 
-    // Orient plane so it faces the corresponding orthographic view
-    // side  -> XY plane (viewed from +Z)
-    // top   -> XZ plane (viewed from +Y)
-    // front -> YZ plane (viewed from +X)
-    const defaultPos = [0, 0, 0];
-    if (orient === 'top') {
-      mesh.rotation.set(-Math.PI / 2, 0, 0);
-      defaultPos[1] = -0.5;
-    } else if (orient === 'front') {
-      mesh.rotation.set(0, Math.PI / 2, 0);
-      defaultPos[0] = -0.5;
-    } else {
-      mesh.rotation.set(0, 0, 0);
-      defaultPos[2] = -0.5;
-    }
+      let verts;
+      if (orient === 'top') {
+        verts = [
+          [-hw, -0.5,  hh],
+          [ hw, -0.5,  hh],
+          [ hw, -0.5, -hh],
+          [-hw, -0.5, -hh]
+        ];
+      } else if (orient === 'front') {
+        verts = [
+          [-0.5, -hh,  hw],
+          [-0.5, -hh, -hw],
+          [-0.5,  hh, -hw],
+          [-0.5,  hh,  hw]
+        ];
+      } else {
+        verts = [
+          [-hw, -hh, -0.5],
+          [ hw, -hh, -0.5],
+          [ hw,  hh, -0.5],
+          [-hw,  hh, -0.5]
+        ];
+      }
 
-    const ref = {
-      id: 'ref_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
-      name: file.name.replace(/\.[^.]+$/, ''),
-      orient,
-      aspect,
-      width: 300,
-      opacity: 0.55,
-      pos: defaultPos,
-      visible: true,
-      mesh,
-      texture: tex,
-      url
+      pushUndo();
+      const baseName = file.name.replace(/\.[^.]+$/, '');
+      const part = {
+        id: 'ref_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
+        name: `${baseName} (${orient})`,
+        visible: true,
+        color: 0x64748b,
+        mirror: { enabled: false, axis: 'z' },
+        seams: [],
+        uv: { faceUVs: [[[0, 0], [1, 0], [1, 1], [0, 1]]] },
+        refImage: {
+          orient,
+          aspect,
+          opacity: 0.55,
+          dataUrl
+        },
+        verts,
+        faces: [[0, 1, 2, 3]]
+      };
+      getRefImageTexture(dataUrl);
+      state.parts.push(part);
+      state.activePartId = part.id;
+      state.selectedPartIds = new Set([part.id]);
+      state.selectedFaces.clear();
+      state.selectedEdges.clear();
+      state.selectedVerts.clear();
+      resetTransformSliders();
+      rebuildAll();
+
+      if (orient === 'top') setCameraView('top');
+      else if (orient === 'front') setCameraView('front');
+      else setCameraView('right');
+
+      setStatus(`Added ${orient.toUpperCase()} reference image "${part.name}" to Objects list. Select it in the sidebar to transform, duplicate, or calibrate.`);
     };
-    applyRefTransform(ref);
-    refImageGroup.add(mesh);
-    state.refImages.push(ref);
-    state.activeRefId = ref.id;
-    renderRefList();
-
-    // Snap camera to matching Orthographic view
-    if (orient === 'top') setCameraView('top');
-    else if (orient === 'front') setCameraView('front');
-    else setCameraView('right');
-
-    setStatus(`Added ${orient.toUpperCase()} reference image "${ref.name}" in Orthographic view. Use 2-Pt Scale to calibrate mm.`);
-  }, undefined, () => {
-    URL.revokeObjectURL(url);
-    setStatus('Failed to load reference image.');
-  });
+    img.onerror = () => setStatus('Failed to decode reference image.');
+    img.src = dataUrl;
+  };
+  reader.onerror = () => setStatus('Failed to read reference image file.');
+  reader.readAsDataURL(file);
 }
 
 document.querySelectorAll('#sec-ref-images button[data-ref-orient]').forEach(btn => {
@@ -3214,90 +3429,11 @@ refFileInput.addEventListener('change', (e) => {
   addReferenceImage(file, pendingRefOrient);
 });
 
-function bindRefNumberPair(rangeId, numId, applyFn) {
-  const rEl = document.getElementById(rangeId);
-  const nEl = document.getElementById(numId);
-  rEl.addEventListener('input', () => {
-    const v = Number(rEl.value);
-    nEl.value = v;
-    applyFn(v);
-  });
-  nEl.addEventListener('input', () => {
-    const v = Number(nEl.value);
-    if (!Number.isFinite(v)) return;
-    if (v > Number(rEl.max)) rEl.max = Math.ceil(v * 1.5);
-    rEl.value = v;
-    applyFn(v);
-  });
-}
-
-bindRefNumberPair('ref-opacity', 'ref-opacity-num', (v) => {
-  const ref = getActiveRef();
-  if (!ref) return;
-  ref.opacity = Math.max(0.05, Math.min(1, v));
-  applyRefTransform(ref);
-});
-
-bindRefNumberPair('ref-width', 'ref-width-num', (v) => {
-  const ref = getActiveRef();
-  if (!ref || v <= 0) return;
-  ref.width = v;
-  applyRefTransform(ref);
-});
-
-['x', 'y', 'z'].forEach((axis, idx) => {
-  document.getElementById(`ref-pos-${axis}`).addEventListener('input', (e) => {
-    const ref = getActiveRef();
-    const v = Number(e.target.value);
-    if (!ref || !Number.isFinite(v)) return;
-    ref.pos[idx] = v;
-    applyRefTransform(ref);
-  });
-});
-
-document.getElementById('btn-ref-calibrate').addEventListener('click', () => {
-  const ref = getActiveRef();
-  if (!ref) return;
-  if (!ref.visible) {
-    ref.visible = true;
-    applyRefTransform(ref);
-    renderRefList();
-  }
-  state.refCalib = { refId: ref.id, pts: [], measured: 0 };
-  clearRefCalibVisuals();
-  document.getElementById('ref-calib-box').style.display = 'none';
-  document.getElementById('ref-status').textContent = 'Pick Pt 1';
-  setStatus(`2-Pt Scale: Click Point 1 on "${ref.name}" reference plane.`);
-});
-
 document.getElementById('btn-ref-calib-apply').addEventListener('click', applyRefCalib);
 document.getElementById('btn-ref-calib-cancel').addEventListener('click', () => cancelRefCalib(false));
 document.getElementById('ref-calib-mm').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') { e.preventDefault(); applyRefCalib(); }
   else if (e.key === 'Escape') { e.preventDefault(); cancelRefCalib(false); }
-});
-
-document.getElementById('btn-ref-view').addEventListener('click', () => {
-  const ref = getActiveRef();
-  if (!ref) return;
-  if (ref.orient === 'top') setCameraView('top');
-  else if (ref.orient === 'front') setCameraView('front');
-  else setCameraView('right');
-});
-
-document.getElementById('btn-ref-delete').addEventListener('click', () => {
-  const ref = getActiveRef();
-  if (!ref) return;
-  if (state.refCalib && state.refCalib.refId === ref.id) cancelRefCalib(true);
-  refImageGroup.remove(ref.mesh);
-  ref.mesh.geometry.dispose();
-  ref.mesh.material.dispose();
-  if (ref.texture) ref.texture.dispose();
-  if (ref.url) URL.revokeObjectURL(ref.url);
-  state.refImages = state.refImages.filter(r => r.id !== ref.id);
-  state.activeRefId = state.refImages.length ? state.refImages[0].id : null;
-  renderRefList();
-  setStatus(`Removed reference image "${ref.name}".`);
 });
 
 // ---------- Knife Tool (Split Face) ----------
@@ -3659,8 +3795,8 @@ canvas.addEventListener('pointerup', (e) => {
 
   if (state.refCalib) {
     if (state.refCalib.pts.length >= 2) return; // waiting for inline Real mm Apply/Cancel
-    const ref = state.refImages.find(r => r.id === state.refCalib.refId);
-    if (!ref || !ref.mesh) {
+    const refMesh = refImageMeshes.get(state.refCalib.partId);
+    if (!refMesh) {
       cancelRefCalib(true);
       return;
     }
@@ -3668,7 +3804,7 @@ canvas.addEventListener('pointerup', (e) => {
     mouseNDC.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
     mouseNDC.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
     raycaster.setFromCamera(mouseNDC, camera);
-    const hits = raycaster.intersectObject(ref.mesh, false);
+    const hits = raycaster.intersectObject(refMesh, false);
     if (hits.length === 0) {
       setStatus('Click directly on the reference image plane to pick a calibration point.');
       return;

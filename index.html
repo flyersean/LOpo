@@ -52,6 +52,7 @@
         <button class="tool-btn" id="btn-fill-face" title="Create face from 3+ selected edges — triangulates n-gons automatically (F)">◪ Fill</button>
         <button class="tool-btn" data-mode="vertex" title="Vertex Mode (4) — Shift+Click objects &amp; verts to Align">Vertex</button>
         <button class="tool-btn" id="btn-align-verts" title="Align vertices — moves other selected objects to the last-selected (green) vertex, or merges vertices within a single object">⌖ Align</button>
+        <button class="tool-btn" id="btn-smooth" title="Smooth angles between selected faces (or entire object) — tap repeatedly to smooth more">〰 Smooth</button>
         <button class="tool-btn" data-mode="knife" title="Knife Tool — Click edges/faces to split them (K)">✂ Knife</button>
         <button class="tool-btn" data-mode="line" title="Line Tool — Draw closed shape (L)">╱ Draw</button>
         <button class="tool-btn" data-mode="paint" title="Paint Tool — Draw directly on the 3D model surface (P)">🖌 Paint</button>
@@ -156,40 +157,18 @@
           </div>
           <input type="file" id="ref-file-input" accept="image/*" style="display:none" />
           <div class="btn-row">
-            <button class="mini-btn accent" data-ref-orient="side" title="Drop a Side-view image onto the XY plane">+ Side</button>
-            <button class="mini-btn accent" data-ref-orient="top" title="Drop a Top-view image onto the XZ plane">+ Top</button>
-            <button class="mini-btn accent" data-ref-orient="front" title="Drop a Front-view image onto the YZ plane">+ Front</button>
+            <button class="mini-btn accent" data-ref-orient="side" title="Add a Side-view reference image object (XY plane)">+ Side</button>
+            <button class="mini-btn accent" data-ref-orient="top" title="Add a Top-view reference image object (XZ plane)">+ Top</button>
+            <button class="mini-btn accent" data-ref-orient="front" title="Add a Front-view reference image object (YZ plane)">+ Front</button>
           </div>
-          <div id="ref-list"></div>
-          <div id="ref-controls" style="display:none; margin-top:6px;">
-            <div class="sl-row">
-              <label>Opacity</label>
-              <input type="range" id="ref-opacity" min="0.05" max="1" step="0.05" value="0.55" />
-              <input type="number" id="ref-opacity-num" min="0.05" max="1" step="0.05" value="0.55" />
-            </div>
-            <div class="sl-row" style="margin-top:4px;">
-              <label>Width</label>
-              <input type="range" id="ref-width" min="20" max="2000" step="1" value="300" />
-              <input type="number" id="ref-width-num" min="1" max="10000" step="1" value="300" />
-            </div>
-            <div class="ref-pos-grid">
-              <label class="axis-x">X <input type="number" id="ref-pos-x" step="1" value="0" /></label>
-              <label class="axis-y">Y <input type="number" id="ref-pos-y" step="1" value="0" /></label>
-              <label class="axis-z">Z <input type="number" id="ref-pos-z" step="1" value="0" /></label>
-            </div>
-            <div class="btn-row" style="margin-top:6px;">
-              <button class="mini-btn accent" id="btn-ref-calibrate" title="Click 2 points on the image and enter the real mm distance to scale 1:1">📏 2-Pt Scale</button>
-              <button class="mini-btn" id="btn-ref-view" title="Snap to this plane's Orthographic view">View</button>
-              <button class="mini-btn danger" id="btn-ref-delete" title="Remove selected reference image">Delete</button>
-            </div>
-            <div id="ref-calib-box" style="display:none; margin-top:6px; padding:6px; background:rgba(250,204,21,0.08); border:1px solid rgba(250,204,21,0.35); border-radius:4px;">
-              <div id="ref-calib-info" style="font-size:11px; color:#facc15; margin-bottom:4px;">Measured: —</div>
-              <div class="row-inline">
-                <label style="white-space:nowrap;">Real mm</label>
-                <input type="number" id="ref-calib-mm" min="0.1" step="0.1" style="width:72px;" />
-                <button class="mini-btn ok" id="btn-ref-calib-apply">Apply</button>
-                <button class="mini-btn danger" id="btn-ref-calib-cancel">✕</button>
-              </div>
+          <div style="font-size:11px; color:#94a3b8; margin-top:5px;">Added to Objects list (sidebar-only select). Use Duplicate, Inspector &amp; Transform sliders to align 3-view plans.</div>
+          <div id="ref-calib-box" style="display:none; margin-top:6px; padding:6px; background:rgba(250,204,21,0.08); border:1px solid rgba(250,204,21,0.35); border-radius:4px;">
+            <div id="ref-calib-info" style="font-size:11px; color:#facc15; margin-bottom:4px;">Measured: —</div>
+            <div class="row-inline">
+              <label style="white-space:nowrap;">Real mm</label>
+              <input type="number" id="ref-calib-mm" min="0.1" step="0.1" style="width:72px;" />
+              <button class="mini-btn ok" id="btn-ref-calib-apply">Apply</button>
+              <button class="mini-btn danger" id="btn-ref-calib-cancel">✕</button>
             </div>
           </div>
         </section>
@@ -382,7 +361,7 @@
 
         <!-- Blender-style Loop Cut -->
         <section class="panel-sec">
-          <h3>Loop Cut (Slice Plane)</h3>
+          <h3>Loop Cut (Quad Ring)</h3>
           <div class="row-inline">
             <label>Axis</label>
             <select id="loop-axis">

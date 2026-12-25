@@ -35,8 +35,10 @@ export function clonePart(p) {
     mirror: { ...p.mirror },
     seams: Array.isArray(p.seams) ? [...p.seams] : [],
     uv: p.uv ? JSON.parse(JSON.stringify(p.uv)) : null,
+    refImage: p.refImage ? { ...p.refImage } : undefined,
     verts: p.verts.map(v => [v[0], v[1], v[2]]),
-    faces: p.faces.map(f => [...f])
+    faces: p.faces.map(f => [...f]),
+    looseEdges: Array.isArray(p.looseEdges) ? p.looseEdges.map(([a, b]) => [a, b]) : []
   };
 }
 
@@ -311,7 +313,7 @@ export function createFaceFromPoints(points, name = 'Custom Shape', colorIdx = 6
 
 // ---------- Editing Operations ----------
 
-export function applyTransformToSelection(basePart, mode, selIndices, xf) {
+export function applyTransformToSelection(basePart, mode, selIndices, xf, pivotOverride = null) {
   const part = clonePart(basePart);
   const { tx = 0, ty = 0, tz = 0, sa = 1, sx = 1, sy = 1, sz = 1, ry = 0 } = xf;
   const rad = (ry * Math.PI) / 180;
@@ -337,14 +339,18 @@ export function applyTransformToSelection(basePart, mode, selIndices, xf) {
 
   if (vertSet.size === 0) return part;
 
-  // Pivot = centroid of selected verts
+  // Pivot = override (e.g. shared centroid of multi-selected objects) or centroid of selected verts
   let cx = 0, cy = 0, cz = 0;
-  for (const vi of vertSet) {
-    cx += part.verts[vi][0];
-    cy += part.verts[vi][1];
-    cz += part.verts[vi][2];
+  if (pivotOverride) {
+    [cx, cy, cz] = pivotOverride;
+  } else {
+    for (const vi of vertSet) {
+      cx += part.verts[vi][0];
+      cy += part.verts[vi][1];
+      cz += part.verts[vi][2];
+    }
+    cx /= vertSet.size; cy /= vertSet.size; cz /= vertSet.size;
   }
-  cx /= vertSet.size; cy /= vertSet.size; cz /= vertSet.size;
 
   for (const vi of vertSet) {
     let x = (part.verts[vi][0] - cx) * sx * sa;
@@ -952,7 +958,270 @@ export function knifeCutPart(part, knifePoints, snapEps = 2.5) {
   return { cutsMade, newFaces };
 }
 
-export function loopCutPart(part, axis = 'x', fraction = 0.5) {
+export function findEdgeRing(part, startEdgeKey) {
+  if (!part || !startEdgeKey) return null;
+  const [sa, sb] = startEdgeKey.split('-').map(Number);
+  if (isNaN(sa) || isNaN(sb)) return null;
+
+  const eKey = (u, v) => (u < v ? `${u}-${v}` : `${v}-${u}`);
+  const edgeFaces = new Map();
+  part.faces.forEach((f, fi) => {
+    for (let i = 0; i < f.length; i++) {
+      const u = f[i], v = f[(i + 1) % f.length];
+      const k = eKey(u, v);
+      if (!edgeFaces.has(k)) edgeFaces.set(k, []);
+      edgeFaces.get(k).push(fi);
+    }
+  });
+
+  const startKey = eKey(sa, sb);
+  const startFaces = edgeFaces.get(startKey);
+  if (!startFaces || !startFaces.length) return null;
+
+  const getOppositeEdgeInQuad = (fi, u, v) => {
+    const f = part.faces[fi];
+    if (!f || f.length !== 4) return null;
+    for (let i = 0; i < 4; i++) {
+      const a = f[i], b = f[(i + 1) % 4];
+      if (a === u && b === v) {
+        // Opposite edge oriented same way: u-side -> v-side
+        return { u: f[(i + 3) % 4], v: f[(i + 2) % 4] };
+      }
+      if (a === v && b === u) {
+        return { u: f[(i + 2) % 4], v: f[(i + 3) % 4] };
+      }
+    }
+    return null;
+  };
+
+  const ringEdges = new Map(); // key -> { u, v, key }
+  const ringFaces = new Set();
+  const orderedFaces = [];
+  ringEdges.set(startKey, { u: sa, v: sb, key: startKey });
+
+  let closed = false;
+
+  const walkFrom = (seedU, seedV, firstFace) => {
+    let curU = seedU, curV = seedV;
+    let curFace = firstFace;
+    for (let step = 0; step < 512; step++) {
+      if (curFace === null || curFace === undefined) break;
+      if (ringFaces.has(curFace)) break;
+      const opp = getOppositeEdgeInQuad(curFace, curU, curV);
+      if (!opp) break;
+      ringFaces.add(curFace);
+      orderedFaces.push(curFace);
+      const oppKey = eKey(opp.u, opp.v);
+      if (oppKey === startKey) {
+        closed = true;
+        break;
+      }
+      if (ringEdges.has(oppKey)) break;
+      ringEdges.set(oppKey, { u: opp.u, v: opp.v, key: oppKey });
+
+      const adj = edgeFaces.get(oppKey) || [];
+      const nextFace = adj.find(fi => fi !== curFace && !ringFaces.has(fi) && part.faces[fi].length === 4);
+      curU = opp.u;
+      curV = opp.v;
+      curFace = nextFace !== undefined ? nextFace : null;
+    }
+  };
+
+  const quadStarts = startFaces.filter(fi => part.faces[fi].length === 4);
+  if (quadStarts.length === 0) return null;
+  walkFrom(sa, sb, quadStarts[0]);
+  if (!closed && quadStarts.length > 1) {
+    walkFrom(sa, sb, quadStarts[1]);
+  }
+
+  return {
+    edges: Array.from(ringEdges.values()),
+    faces: orderedFaces,
+    closed
+  };
+}
+
+function findBestRingForAxis(part, axis = 'x', fraction = 0.5) {
+  const axIdx = axis === 'x' ? 0 : axis === 'y' ? 1 : 2;
+  const bb = getBoundingBox(part);
+  const span = bb.max[axIdx] - bb.min[axIdx];
+  if (span < 1e-6) return null;
+  const planeVal = bb.min[axIdx] + span * fraction;
+  const eKey = (u, v) => (u < v ? `${u}-${v}` : `${v}-${u}`);
+
+  const seen = new Set();
+  let bestEdge = null;
+  let bestScore = -Infinity;
+
+  for (let fi = 0; fi < part.faces.length; fi++) {
+    const f = part.faces[fi];
+    if (f.length !== 4) continue;
+    for (let i = 0; i < 4; i++) {
+      let u = f[i], v = f[(i + 1) % 4];
+      const k = eKey(u, v);
+      if (seen.has(k)) continue;
+      seen.add(k);
+
+      const vu = part.verts[u], vv = part.verts[v];
+      const du = vv[0] - vu[0], dv = vv[1] - vu[1], dw = vv[2] - vu[2];
+      const len = Math.hypot(du, dv, dw);
+      if (len < 1e-5) continue;
+
+      const axisAlign = Math.abs(vv[axIdx] - vu[axIdx]) / len;
+      if (axisAlign < 0.25) continue; // edge is nearly perpendicular to axis
+
+      const minA = Math.min(vu[axIdx], vv[axIdx]);
+      const maxA = Math.max(vu[axIdx], vv[axIdx]);
+      const straddles = (minA <= planeVal && maxA >= planeVal);
+      const midA = 0.5 * (minA + maxA);
+      const dist = Math.abs(midA - planeVal) / span;
+
+      const score = (straddles ? 10 : 0) + axisAlign * 2 - dist * 4;
+      if (score > bestScore) {
+        bestScore = score;
+        // Orient u -> v along positive axis direction
+        if (vv[axIdx] < vu[axIdx]) { const tmp = u; u = v; v = tmp; }
+        bestEdge = { u, v, key: k, minA, maxA };
+      }
+    }
+  }
+
+  if (!bestEdge) return null;
+  const ring = findEdgeRing(part, bestEdge.key);
+  if (!ring || ring.faces.length === 0) return null;
+
+  // Compute local t along the chosen edge so the cut lands at planeVal
+  const vu = part.verts[bestEdge.u], vv = part.verts[bestEdge.v];
+  let t = 0.5;
+  const denom = vv[axIdx] - vu[axIdx];
+  if (Math.abs(denom) > 1e-5) {
+    t = Math.max(0.05, Math.min(0.95, (planeVal - vu[axIdx]) / denom));
+  }
+  // Ensure ring edge orientation matches bestEdge.u -> bestEdge.v
+  const first = ring.edges[0];
+  if (first && first.u !== bestEdge.u) {
+    t = 1 - t;
+  }
+  return { ring, t };
+}
+
+export function previewLoopCut(part, axis = 'x', fraction = 0.5, selectedEdgeKey = null) {
+  let ring = null;
+  let t = Math.max(0.05, Math.min(0.95, fraction));
+
+  if (selectedEdgeKey) {
+    ring = findEdgeRing(part, selectedEdgeKey);
+  } else {
+    const found = findBestRingForAxis(part, axis, fraction);
+    if (found) {
+      ring = found.ring;
+      t = found.t;
+    }
+  }
+  if (!ring || ring.faces.length === 0) return null;
+
+  const edgePoint = new Map();
+  for (const e of ring.edges) {
+    const vu = part.verts[e.u], vv = part.verts[e.v];
+    edgePoint.set(e.key, [
+      vu[0] + (vv[0] - vu[0]) * t,
+      vu[1] + (vv[1] - vu[1]) * t,
+      vu[2] + (vv[2] - vu[2]) * t
+    ]);
+  }
+
+  const eKey = (u, v) => (u < v ? `${u}-${v}` : `${v}-${u}`);
+  const segments = [];
+  for (const fi of ring.faces) {
+    const f = part.faces[fi];
+    if (!f || f.length !== 4) continue;
+    const pts = [];
+    for (let i = 0; i < 4; i++) {
+      const k = eKey(f[i], f[(i + 1) % 4]);
+      if (edgePoint.has(k)) pts.push(edgePoint.get(k));
+    }
+    if (pts.length === 2) {
+      segments.push([pts[0], pts[1]]);
+    }
+  }
+  return { segments, ring, t };
+}
+
+export function loopCutPart(part, axis = 'x', fraction = 0.5, selectedEdgeKey = null) {
+  // Prefer topological quad-ring loop cut (Blender-style: preserves all-quad topology, no triangles)
+  let ring = null;
+  let t = Math.max(0.05, Math.min(0.95, fraction));
+
+  if (selectedEdgeKey) {
+    ring = findEdgeRing(part, selectedEdgeKey);
+  } else {
+    const found = findBestRingForAxis(part, axis, fraction);
+    if (found) {
+      ring = found.ring;
+      t = found.t;
+    }
+  }
+
+  if (ring && ring.faces.length > 0) {
+    const eKey = (u, v) => (u < v ? `${u}-${v}` : `${v}-${u}`);
+    const newVerts = part.verts.map(v => [...v]);
+    const edgeMidIdx = new Map();
+
+    for (const e of ring.edges) {
+      const vu = newVerts[e.u], vv = newVerts[e.v];
+      const nv = [
+        vu[0] + (vv[0] - vu[0]) * t,
+        vu[1] + (vv[1] - vu[1]) * t,
+        vu[2] + (vv[2] - vu[2]) * t
+      ];
+      const idx = newVerts.length;
+      newVerts.push(nv);
+      edgeMidIdx.set(e.key, idx);
+    }
+
+    const ringFaceSet = new Set(ring.faces);
+    const newFaces = [];
+
+    for (let fi = 0; fi < part.faces.length; fi++) {
+      const f = part.faces[fi];
+      if (!ringFaceSet.has(fi) || f.length !== 4) {
+        newFaces.push([...f]);
+        continue;
+      }
+      // Find the two opposite edges in this quad that belong to the ring
+      let splitI = -1;
+      for (let i = 0; i < 4; i++) {
+        const k1 = eKey(f[i], f[(i + 1) % 4]);
+        const k2 = eKey(f[(i + 2) % 4], f[(i + 3) % 4]);
+        if (edgeMidIdx.has(k1) && edgeMidIdx.has(k2)) {
+          splitI = i;
+          break;
+        }
+      }
+      if (splitI === -1) {
+        newFaces.push([...f]);
+        continue;
+      }
+
+      const v0 = f[splitI];
+      const v1 = f[(splitI + 1) % 4];
+      const v2 = f[(splitI + 2) % 4];
+      const v3 = f[(splitI + 3) % 4];
+      const m01 = edgeMidIdx.get(eKey(v0, v1));
+      const m23 = edgeMidIdx.get(eKey(v2, v3));
+
+      // Split quad into 2 clean quads preserving original winding order
+      newFaces.push([v0, m01, m23, v3]);
+      newFaces.push([m01, v1, v2, m23]);
+    }
+
+    const welded = weldVertices(newVerts, newFaces, 1e-3);
+    part.verts = welded.verts;
+    part.faces = welded.faces;
+    return part;
+  }
+
+  // Fallback for non-quad (triangle-only) meshes: axis-aligned plane slice
   const axIdx = axis === 'x' ? 0 : axis === 'y' ? 1 : 2;
   const bb = getBoundingBox(part);
   const planeVal = bb.min[axIdx] + (bb.max[axIdx] - bb.min[axIdx]) * fraction;
@@ -1590,4 +1859,85 @@ export function fillFaceFromEdges(part, edgeKeys) {
   for (const nf of newFaces) part.faces.push(nf);
   const addedIndices = newFaces.map((_, i) => startIdx + i);
   return { ok: true, addedIndices, vertCount: loop.length, faceCount: newFaces.length };
+}
+
+/**
+ * Gently smooth angles between faces using one volume-preserving Taubin (lambda/mu) pass.
+ * - Object mode (or empty selection): smooths all vertices of the part.
+ * - Face / Edge / Vertex mode: smooths vertices belonging to the current selection.
+ * - Respects active mirror plane so symmetry-seam vertices stay on the mirror axis.
+ */
+export function smoothPartSelection(part, mode, selIndices, factor = 0.3) {
+  if (!part || !part.verts || part.verts.length === 0 || !part.faces || part.faces.length === 0) {
+    return { ok: false, count: 0 };
+  }
+
+  // Determine target vertex set
+  let targetVerts;
+  if (mode === 'object' || !selIndices || selIndices.size === 0) {
+    targetVerts = new Set();
+    for (let i = 0; i < part.verts.length; i++) targetVerts.add(i);
+  } else {
+    targetVerts = getSelectionVerts(part, mode, selIndices);
+  }
+  if (targetVerts.size === 0) return { ok: false, count: 0 };
+
+  // Build vertex adjacency from all faces
+  const adj = Array.from({ length: part.verts.length }, () => new Set());
+  for (const f of part.faces) {
+    const n = f.length;
+    for (let i = 0; i < n; i++) {
+      const a = f[i];
+      const b = f[(i + 1) % n];
+      if (a !== b && a >= 0 && b >= 0 && a < part.verts.length && b < part.verts.length) {
+        adj[a].add(b);
+        adj[b].add(a);
+      }
+    }
+  }
+
+  // Track mirror-seam vertices so smoothing never splits an active mirror seam
+  const mirrorAxis = (part.mirror && part.mirror.enabled)
+    ? (part.mirror.axis === 'x' ? 0 : part.mirror.axis === 'y' ? 1 : 2)
+    : -1;
+  const seamVerts = new Set();
+  if (mirrorAxis >= 0) {
+    for (const vi of targetVerts) {
+      if (Math.abs(part.verts[vi][mirrorAxis]) < 0.05) seamVerts.add(vi);
+    }
+  }
+
+  const laplacianStep = (weight) => {
+    const nextPos = new Map();
+    for (const vi of targetVerts) {
+      const nbrs = adj[vi];
+      if (!nbrs || nbrs.size === 0) continue;
+      let ax = 0, ay = 0, az = 0;
+      for (const ni of nbrs) {
+        ax += part.verts[ni][0];
+        ay += part.verts[ni][1];
+        az += part.verts[ni][2];
+      }
+      const inv = 1 / nbrs.size;
+      const v = part.verts[vi];
+      const nx = v[0] + weight * (ax * inv - v[0]);
+      const ny = v[1] + weight * (ay * inv - v[1]);
+      const nz = v[2] + weight * (az * inv - v[2]);
+      const p = [nx, ny, nz];
+      if (mirrorAxis >= 0 && seamVerts.has(vi)) p[mirrorAxis] = 0;
+      nextPos.set(vi, p);
+    }
+    for (const [vi, p] of nextPos) {
+      part.verts[vi] = p;
+    }
+  };
+
+  // Taubin smoothing: shrink step (lambda) + inflate step (mu) preserves overall volume
+  const lambda = Math.max(0.05, Math.min(0.6, factor));
+  const mu = -(lambda * 1.03);
+  laplacianStep(lambda);
+  laplacianStep(mu);
+
+  if (mirrorAxis >= 0) clampPartToMirrorSide(part);
+  return { ok: true, count: targetVerts.size };
 }
