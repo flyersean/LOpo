@@ -12,6 +12,9 @@ LOpo combines precision millimeter slider modeling, clean quad-ring topology too
 
 - **Precision Slider-Driven 3D Modeling**
   - Object, Face, Edge, and Vertex modes with Coarse (`10 mm`), Normal (`1 mm`), Fine (`0.25 mm`), and Ultra (`0.1 mm`) resolution presets.
+  - **Selection Tools (`Select ▾`)**: SketchUp-style **Box Select (`S`)** (drag Left→Right for crossing/touching, Right→Left for fully enclosed), **Select All**, and **Select None**.
+  - **Primitives Library (`⬡ Save Prim` & `File ▾ → Manage Primitives…`)**: Save any object(s) as reusable primitives, load `.obj`/`.stl`/`.smod` models as primitives, and toggle Display or Delete on both default and custom primitives.
+  - Grouped topbar menus with sticky open/close, **Transform Shortcuts** (`Ctrl+X/Y/Z` Move, `Tab+A/X/Y/Z` Scale), camera view hotkeys (`7`/`8`/`9`/`0`), and an in-app **Keyboard Shortcuts** modal (`?` or `Docs ▾`).
   - Multi-object selection with shared-centroid Move and Scale transforms.
   - **Reference Image Objects** for tracing 3-view blueprints: added directly to the sidebar **Objects** list (sidebar-only selection so they never block 3D picking), with full **Transform** sliders (Move, Scale, Rotate), **Inspector** controls (Name, Center, Opacity, 2-Pt Scale calibration), **Duplicate** for reusing a single 3-view image across Top/Side/Front views, and one-click visibility toggles.
   - Vertex Alignment (`⌖ Align`), Measure tool (`M`), Perspective/Orthographic toggle (`5`), and Solid/Wireframe display (`V`).
