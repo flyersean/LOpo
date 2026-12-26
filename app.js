@@ -31,6 +31,7 @@ import {
   evaluateMirroredPart,
   buildMirroredGhostPart,
   slicePartForMirror,
+  duplicateAndMirrorPart,
   clampPartToMirrorSide,
   alignToMirrorPlane,
   combineParts,
@@ -1026,14 +1027,21 @@ function rebuildUI() {
   }
   const isMir = !!(active && active.mirror && active.mirror.enabled);
   const mirAxisEl = document.getElementById('mirror-axis');
-  if (active && active.mirror) mirAxisEl.value = active.mirror.axis || 'z';
+  const mirPlaneEl = document.getElementById('mirror-plane');
+  if (active && active.mirror) {
+    mirAxisEl.value = active.mirror.axis || 'z';
+    if (mirPlaneEl && active.mirror.planeMode) mirPlaneEl.value = active.mirror.planeMode;
+  }
   mirAxisEl.disabled = !active || isMir;
+  if (mirPlaneEl) mirPlaneEl.disabled = !active || isMir;
   document.getElementById('btn-start-mirror').disabled = !active || isMir;
+  const dupMirBtn = document.getElementById('btn-dup-mirror');
+  if (dupMirBtn) dupMirBtn.disabled = !active || isMir || !!active.isRefImage;
   document.getElementById('btn-align-seam').disabled = !isMir;
   document.getElementById('btn-apply-mirror').disabled = !isMir;
   document.getElementById('btn-cancel-mirror').disabled = !isMir;
   document.getElementById('mirror-status').textContent = isMir
-    ? `Active (${active.mirror.axis.toUpperCase()})`
+    ? `Active (${active.mirror.axis.toUpperCase()} @ ${active.mirror.planeMode === 'world' ? '0' : 'ctr'})`
     : '';
 }
 
@@ -2730,14 +2738,41 @@ document.getElementById('btn-start-mirror').addEventListener('click', () => {
   const part = getActivePart();
   if (!part || (part.mirror && part.mirror.enabled)) return;
   const axis = document.getElementById('mirror-axis').value;
+  const planeMode = document.getElementById('mirror-plane')?.value || 'world';
   pushUndo();
   state.mirrorBackups.set(part.id, clonePart(part));
-  slicePartForMirror(part, axis);
+  slicePartForMirror(part, axis, planeMode);
   state.selectedFaces.clear();
   state.selectedEdges.clear();
   state.selectedVerts.clear();
   rebuildAll();
-  setStatus(`Mirror Mode (${axis.toUpperCase()}) active — edit solid half; ghost half mirrors live. Click Apply to weld.`);
+  const planeLabel = planeMode === 'world' ? 'World 0' : 'Object Center';
+  setStatus(`Mirror Mode (${axis.toUpperCase()} @ ${planeLabel}) active — edit solid half; ghost half mirrors live. Click Apply to weld.`);
+});
+
+document.getElementById('btn-dup-mirror').addEventListener('click', () => {
+  commitTransformIfDirty();
+  if (state.faceOp) cancelFaceOp();
+  if (state.rotOp) cancelRotOp();
+  const selParts = getSelectedParts().filter(p => !p.isRefImage);
+  if (selParts.length === 0) return;
+  const axis = document.getElementById('mirror-axis').value;
+  const planeMode = document.getElementById('mirror-plane')?.value || 'world';
+  pushUndo();
+  const created = [];
+  for (const p of selParts) {
+    const copy = duplicateAndMirrorPart(p, axis, planeMode);
+    state.parts.push(copy);
+    created.push(copy);
+  }
+  state.selectedPartIds = new Set(created.map(c => c.id));
+  state.activePartId = created[created.length - 1].id;
+  state.selectedFaces.clear();
+  state.selectedEdges.clear();
+  state.selectedVerts.clear();
+  rebuildAll();
+  const planeLabel = planeMode === 'world' ? 'World 0' : 'Object Center';
+  setStatus(`Duplicated & mirrored ${created.length} object${created.length === 1 ? '' : 's'} across ${axis.toUpperCase()} (${planeLabel}).`);
 });
 
 document.getElementById('btn-align-seam').addEventListener('click', () => {

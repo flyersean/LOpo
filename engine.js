@@ -1325,10 +1325,12 @@ export function buildMirroredGhostPart(part) {
   return { ...part, verts, faces };
 }
 
-export function slicePartForMirror(part, axis = 'z') {
+export function slicePartForMirror(part, axis = 'z', planeMode = 'center') {
   const axIdx = axis === 'x' ? 0 : axis === 'y' ? 1 : 2;
   const bb = getBoundingBox(part);
-  const planeVal = (bb.min[axIdx] + bb.max[axIdx]) / 2;
+  const mid = (bb.min[axIdx] + bb.max[axIdx]) / 2;
+  const planeVal = planeMode === 'world' ? 0 : mid;
+  const keepSide = (planeMode === 'world' && mid < planeVal - 1e-3) ? -1 : 1;
   const eps = 1e-3;
 
   // First slice all faces straddling planeVal (same logic as loopCutPart)
@@ -1355,29 +1357,27 @@ export function slicePartForMirror(part, axis = 'z') {
 
   for (const f of part.faces) {
     const sides = f.map(vi => {
-      const d = newVerts[vi][axIdx] - planeVal;
+      const d = (newVerts[vi][axIdx] - planeVal) * keepSide;
       return d > eps ? 1 : d < -eps ? -1 : 0;
     });
-    const hasPos = sides.includes(1);
-    const hasNeg = sides.includes(-1);
+    const hasKeep = sides.includes(1);
+    const hasDrop = sides.includes(-1);
 
-    if (hasPos && hasNeg) {
-      const posPoly = [];
+    if (hasKeep && hasDrop) {
+      const keepPoly = [];
       for (let i = 0; i < f.length; i++) {
         const j = (i + 1) % f.length;
         const vi = f[i], vj = f[j];
         const si = sides[i], sj = sides[j];
-        if (si >= 0) posPoly.push(vi);
+        if (si >= 0) keepPoly.push(vi);
         if ((si === 1 && sj === -1) || (si === -1 && sj === 1)) {
-          posPoly.push(getSplitVert(vi, vj));
+          keepPoly.push(getSplitVert(vi, vj));
         }
       }
-      if (posPoly.length >= 3) splitFaces.push(posPoly);
-    } else if (hasPos && !hasNeg) {
-      // Entirely on positive side (or touching plane from positive side)
+      if (keepPoly.length >= 3) splitFaces.push(keepPoly);
+    } else if (hasKeep && !hasDrop) {
       splitFaces.push([...f]);
     }
-    // Faces entirely on negative side or lying flat on the symmetry plane are discarded
   }
 
   // Prune orphan vertices and snap near-plane vertices to exact planeVal
@@ -1401,16 +1401,34 @@ export function slicePartForMirror(part, axis = 'z') {
   const welded = weldVertices(finalVerts, finalFaces, 1e-3);
   part.verts = welded.verts;
   part.faces = welded.faces;
-  part.mirror = { enabled: true, axis, plane: planeVal };
+  part.mirror = { enabled: true, axis, plane: planeVal, side: keepSide, planeMode };
   return part;
+}
+
+export function duplicateAndMirrorPart(part, axis = 'z', planeMode = 'world') {
+  const axIdx = axis === 'x' ? 0 : axis === 'y' ? 1 : 2;
+  const bb = getBoundingBox(part);
+  const planeVal = planeMode === 'world' ? 0 : (bb.min[axIdx] + bb.max[axIdx]) / 2;
+  const copy = clonePart(part);
+  copy.id = nextId();
+  copy.name = `${part.name} (Mirror ${axis.toUpperCase()})`;
+  copy.mirror = { enabled: false, axis };
+  copy.verts = copy.verts.map(v => {
+    const mv = [v[0], v[1], v[2]];
+    mv[axIdx] = 2 * planeVal - mv[axIdx];
+    return mv;
+  });
+  copy.faces = copy.faces.map(f => [...f].reverse());
+  return copy;
 }
 
 export function clampPartToMirrorSide(part) {
   if (!part || !part.mirror || !part.mirror.enabled) return part;
   const axIdx = part.mirror.axis === 'x' ? 0 : part.mirror.axis === 'y' ? 1 : 2;
   const plane = typeof part.mirror.plane === 'number' ? part.mirror.plane : 0;
+  const keepSide = part.mirror.side === -1 ? -1 : 1;
   for (const v of part.verts) {
-    if (v[axIdx] < plane) v[axIdx] = plane;
+    if ((v[axIdx] - plane) * keepSide < 0) v[axIdx] = plane;
   }
   return part;
 }
