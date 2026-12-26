@@ -1410,7 +1410,7 @@ export function duplicateAndMirrorPart(part, axis = 'z', planeMode = 'world') {
   const bb = getBoundingBox(part);
   const planeVal = planeMode === 'world' ? 0 : (bb.min[axIdx] + bb.max[axIdx]) / 2;
   const copy = clonePart(part);
-  copy.id = nextId();
+  copy.id = genId();
   copy.name = `${part.name} (Mirror ${axis.toUpperCase()})`;
   copy.mirror = { enabled: false, axis };
   copy.verts = copy.verts.map(v => {
