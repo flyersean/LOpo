@@ -131,6 +131,7 @@ scene.add(dir2);
 const AXIS_COLORS = { x: 0xef4444, y: 0x22c55e, z: 0x3b82f6 };
 
 let gridHelper = null;
+let gridVisible = true;
 
 function rebuildGridHelper() {
   const isLight = document.documentElement.dataset.theme === 'light';
@@ -150,6 +151,7 @@ function rebuildGridHelper() {
     isLight ? 0x94a3b8 : 0x3b475c,
     isLight ? 0xcbd5e1 : 0x1e2430
   );
+  gridHelper.visible = gridVisible;
   scene.add(gridHelper);
 }
 
@@ -4622,6 +4624,15 @@ function toggleXrayView() {
     : 'X-Ray mode OFF.');
 }
 document.getElementById('btn-xray-view').addEventListener('click', toggleXrayView);
+
+function toggleGridView() {
+  gridVisible = !gridVisible;
+  if (gridHelper) gridHelper.visible = gridVisible;
+  const btn = document.getElementById('btn-grid-view');
+  if (btn) btn.classList.toggle('active', gridVisible);
+  setStatus(gridVisible ? 'Grid visible.' : 'Grid hidden.');
+}
+document.getElementById('btn-grid-view').addEventListener('click', toggleGridView);
 
 document.getElementById('btn-undo').addEventListener('click', undo);
 document.getElementById('btn-redo').addEventListener('click', redo);
