@@ -182,6 +182,7 @@
           <div class="btn-row">
             <button class="mini-btn accent" id="btn-start-mirror" title="Edit one half with live ghost mirror across the chosen plane">Mirror</button>
             <button class="mini-btn" id="btn-dup-mirror" title="Duplicate selected object(s) and mirror across the chosen axis &amp; plane">Dup &amp; Mirror</button>
+            <button class="mini-btn" id="btn-split-mirror" title="Split object into 2 separate L/R objects along the mirror line (works in or out of Mirror Mode)">Split</button>
           </div>
           <div class="btn-row">
             <button class="mini-btn" id="btn-align-seam" disabled title="Snap selected verts/edges/faces (or open seam) back onto the symmetry line">Align Seam</button>
@@ -477,6 +478,17 @@
             <span class="op-pill" id="knife-status"></span>
           </div>
           <p class="hint">Click an edge or vertex, then across a face to another edge/vertex. Press Enter or Apply to cut.</p>
+          <div class="row-inline" style="margin-bottom:6px;">
+            <label class="chk" title="Confine all knife points after the first point to a single flat plane">
+              <input type="checkbox" id="knife-plane-lock" /> Lock Plane
+            </label>
+            <select id="knife-plane-axis" title="Which plane to lock to after placing the first point">
+              <option value="auto" selected>Auto (View)</option>
+              <option value="xz">Top (XZ / Y)</option>
+              <option value="xy">Side (XY / Z)</option>
+              <option value="yz">Front (YZ / X)</option>
+            </select>
+          </div>
           <div class="btn-row">
             <button class="mini-btn ok" id="btn-knife-apply" disabled>Apply Cut</button>
             <button class="mini-btn" id="btn-knife-undo" disabled>Undo Pt</button>
@@ -488,6 +500,17 @@
         <section class="panel-sec" id="line-tool-sec">
           <h3>Line Tool (2D/3D Shape)</h3>
           <p class="hint">Click in viewport to place points. Click near the first point (or press Close) to create a face.</p>
+          <div class="row-inline" style="margin-bottom:6px;">
+            <label class="chk" title="Confine all points after the first vertex to a single flat plane (prevents twisted faces)">
+              <input type="checkbox" id="line-plane-lock" /> Lock Plane
+            </label>
+            <select id="line-plane-axis" title="Which plane to lock to after placing the first point">
+              <option value="auto" selected>Auto (View)</option>
+              <option value="xz">Top (XZ / Y)</option>
+              <option value="xy">Side (XY / Z)</option>
+              <option value="yz">Front (YZ / X)</option>
+            </select>
+          </div>
           <div class="btn-row">
             <button class="mini-btn accent" id="btn-line-close">Close Shape</button>
             <button class="mini-btn danger" id="btn-line-clear">Cancel</button>

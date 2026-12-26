@@ -1422,6 +1422,137 @@ export function duplicateAndMirrorPart(part, axis = 'z', planeMode = 'world') {
   return copy;
 }
 
+export function splitPartOnMirrorPlane(part, axis = 'z', planeMode = 'world') {
+  if (!part || !part.verts || !part.faces || part.faces.length === 0) return null;
+
+  // Case 1: Active Mirror Mode — convert solid half + ghost half into 2 separate objects
+  if (part.mirror && part.mirror.enabled) {
+    const ax = part.mirror.axis || axis;
+    const axIdx = ax === 'x' ? 0 : ax === 'y' ? 1 : 2;
+    const plane = typeof part.mirror.plane === 'number' ? part.mirror.plane : 0;
+    const baseName = part.name.replace(/\s*\((L|R|F|B|T|\+|\-)\)\s*$/i, '').trim() || part.name;
+    const labels = ax === 'z' ? ['R', 'L'] : ax === 'x' ? ['F', 'B'] : ['T', 'B'];
+    const keepSide = part.mirror.side === -1 ? -1 : 1;
+
+    const other = clonePart(part);
+    other.id = genId();
+    other.mirror = { enabled: false, axis: ax };
+    other.verts = other.verts.map(v => {
+      const mv = [v[0], v[1], v[2]];
+      mv[axIdx] = 2 * plane - mv[axIdx];
+      return mv;
+    });
+    other.faces = other.faces.map(f => [...f].reverse());
+
+    part.mirror = { enabled: false, axis: ax };
+    part.name = `${baseName} (${keepSide > 0 ? labels[0] : labels[1]})`;
+    other.name = `${baseName} (${keepSide > 0 ? labels[1] : labels[0]})`;
+    return other;
+  }
+
+  // Case 2: Normal object — slice along the mirror plane into 2 separate objects
+  const axIdx = axis === 'x' ? 0 : axis === 'y' ? 1 : 2;
+  const bb = getBoundingBox(part);
+  const mid = (bb.min[axIdx] + bb.max[axIdx]) / 2;
+  const planeVal = planeMode === 'world' ? 0 : mid;
+  const eps = 1e-3;
+
+  const newVerts = part.verts.map(v => [...v]);
+  const posFaces = [];
+  const negFaces = [];
+  const edgeCache = new Map();
+
+  const getSplitVert = (i1, i2) => {
+    const key = i1 < i2 ? `${i1}_${i2}` : `${i2}_${i1}`;
+    if (edgeCache.has(key)) return edgeCache.get(key);
+    const v1 = newVerts[i1], v2 = newVerts[i2];
+    const t = (planeVal - v1[axIdx]) / (v2[axIdx] - v1[axIdx]);
+    const nv = [
+      v1[0] + (v2[0] - v1[0]) * t,
+      v1[1] + (v2[1] - v1[1]) * t,
+      v1[2] + (v2[2] - v1[2]) * t
+    ];
+    nv[axIdx] = planeVal;
+    const idx = newVerts.length;
+    newVerts.push(nv);
+    edgeCache.set(key, idx);
+    return idx;
+  };
+
+  for (const f of part.faces) {
+    const sides = f.map(vi => {
+      const d = newVerts[vi][axIdx] - planeVal;
+      return d > eps ? 1 : d < -eps ? -1 : 0;
+    });
+    const hasPos = sides.includes(1);
+    const hasNeg = sides.includes(-1);
+
+    if (hasPos && hasNeg) {
+      const pPoly = [];
+      const nPoly = [];
+      for (let i = 0; i < f.length; i++) {
+        const j = (i + 1) % f.length;
+        const vi = f[i], vj = f[j];
+        const si = sides[i], sj = sides[j];
+        if (si >= 0) pPoly.push(vi);
+        if (si <= 0) nPoly.push(vi);
+        if ((si === 1 && sj === -1) || (si === -1 && sj === 1)) {
+          const sv = getSplitVert(vi, vj);
+          pPoly.push(sv);
+          nPoly.push(sv);
+        }
+      }
+      if (pPoly.length >= 3) posFaces.push(pPoly);
+      if (nPoly.length >= 3) negFaces.push(nPoly);
+    } else if (hasPos) {
+      posFaces.push([...f]);
+    } else if (hasNeg) {
+      negFaces.push([...f]);
+    }
+  }
+
+  if (posFaces.length === 0 || negFaces.length === 0) return null;
+
+  const compact = (faceList) => {
+    const used = new Map();
+    const fv = [];
+    const ff = [];
+    for (const f of faceList) {
+      const nf = [];
+      for (const vi of f) {
+        if (!used.has(vi)) {
+          const v = [...newVerts[vi]];
+          if (Math.abs(v[axIdx] - planeVal) <= eps) v[axIdx] = planeVal;
+          used.set(vi, fv.length);
+          fv.push(v);
+        }
+        nf.push(used.get(vi));
+      }
+      if (nf.length >= 3) ff.push(nf);
+    }
+    return weldVertices(fv, ff, 1e-3);
+  };
+
+  const posMesh = compact(posFaces);
+  const negMesh = compact(negFaces);
+
+  const baseName = part.name.replace(/\s*\((L|R|F|B|T|\+|\-)\)\s*$/i, '').trim() || part.name;
+  const labels = axis === 'z' ? ['R', 'L'] : axis === 'x' ? ['F', 'B'] : ['T', 'B'];
+
+  const other = clonePart(part);
+  other.id = genId();
+  other.name = `${baseName} (${labels[1]})`;
+  other.verts = negMesh.verts;
+  other.faces = negMesh.faces;
+  other.mirror = { enabled: false, axis };
+
+  part.name = `${baseName} (${labels[0]})`;
+  part.verts = posMesh.verts;
+  part.faces = posMesh.faces;
+  part.mirror = { enabled: false, axis };
+  return other;
+}
+
 export function clampPartToMirrorSide(part) {
   if (!part || !part.mirror || !part.mirror.enabled) return part;
   const axIdx = part.mirror.axis === 'x' ? 0 : part.mirror.axis === 'y' ? 1 : 2;
