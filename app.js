@@ -4809,6 +4809,16 @@ function toggleGridView() {
 }
 document.getElementById('btn-grid-view').addEventListener('click', toggleGridView);
 
+let axesVisible = true;
+function toggleAxesView() {
+  axesVisible = !axesVisible;
+  if (axesHelper) axesHelper.visible = axesVisible;
+  const btn = document.getElementById('btn-axes-view');
+  if (btn) btn.classList.toggle('active', axesVisible);
+  setStatus(axesVisible ? 'Axis markers visible.' : 'Axis markers hidden.');
+}
+document.getElementById('btn-axes-view')?.addEventListener('click', toggleAxesView);
+
 document.getElementById('btn-global-apply')?.addEventListener('click', globalApply);
 document.getElementById('btn-undo').addEventListener('click', undo);
 document.getElementById('btn-redo').addEventListener('click', redo);
