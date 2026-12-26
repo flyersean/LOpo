@@ -1676,8 +1676,10 @@ function getEdgeFaceIntersections() {
 
 function getSnappedPoint(event) {
   const rect = canvas.getBoundingClientRect();
-  mouseNDC.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
-  mouseNDC.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+  const mouseX = event.clientX - rect.left;
+  const mouseY = event.clientY - rect.top;
+  mouseNDC.x = (mouseX / rect.width) * 2 - 1;
+  mouseNDC.y = -(mouseY / rect.height) * 2 + 1;
   raycaster.setFromCamera(mouseNDC, camera);
 
   const snapGrid = document.getElementById('snap-grid').checked;
@@ -1689,35 +1691,26 @@ function getSnappedPoint(event) {
   let pt = null;
   let snapLabel = 'Free';
 
-  // 1. Face hit
-  if (snapFace && pickMeshes.length > 0) {
-    const hits = raycaster.intersectObjects(pickMeshes.map(pm => pm.mesh), false);
-    if (hits.length > 0) {
-      pt = hits[0].point.clone();
-      snapLabel = 'Face';
-    }
-  }
-
-  // 2. Ground plane fallback
-  if (!pt) {
-    const hit = new THREE.Vector3();
-    if (raycaster.ray.intersectPlane(groundPlane, hit)) {
-      pt = hit;
-      snapLabel = 'Ground';
-    }
-  }
-  if (!pt) return null;
-
-  // 3. Vertex / Edge-Face Intersection / Edge Midpoint / Face Center snap
+  // 1. Screen-space Vertex / Intersection / Edge Midpoint / Face Center snap
+  //    (works even on silhouette edges, elevated verts, ortho views, and across objects)
   if (snapVert || snapMid) {
-    const snapRadius = Math.max(0.5, Math.min(20, getWorldUnitsPerPixel(pt) * 18));
-    let bestD = snapRadius;
+    const SNAP_PX = 16;
+    const proj = new THREE.Vector3();
+    let bestScore = Infinity;
+    let bestZ = Infinity;
     let bestPt = null;
     let bestKind = null;
-    const trySnap = (x, y, z, kind, bonusFrac = 0) => {
-      const d = Math.hypot(x - pt.x, y - pt.y, z - pt.z) - snapRadius * bonusFrac;
-      if (d < bestD) {
-        bestD = d;
+    const tryScreenSnap = (x, y, z, kind, bonusPx = 0) => {
+      proj.set(x, y, z).project(camera);
+      if (proj.z < -1 || proj.z > 1) return;
+      const sx = (proj.x * 0.5 + 0.5) * rect.width;
+      const sy = (-proj.y * 0.5 + 0.5) * rect.height;
+      const px = Math.hypot(sx - mouseX, sy - mouseY);
+      if (px > SNAP_PX) return;
+      const score = px - bonusPx;
+      if (score < bestScore - 1.5 || (Math.abs(score - bestScore) <= 1.5 && proj.z < bestZ)) {
+        bestScore = score;
+        bestZ = proj.z;
         bestPt = [x, y, z];
         bestKind = kind;
       }
@@ -1728,17 +1721,17 @@ function getSnappedPoint(event) {
       const interPts = getEdgeFaceIntersections();
       for (let i = 0; i < interPts.length; i++) {
         const ip = interPts[i];
-        trySnap(ip[0], ip[1], ip[2], 'Intersection', 0.22);
+        tryScreenSnap(ip[0], ip[1], ip[2], 'Intersection', 3.5);
       }
     }
 
     for (const part of state.parts) {
       if (!part.visible) continue;
       const ev = evaluateMirroredPart(part);
-      // Existing vertices (slight priority)
+      // Existing vertices (high priority)
       if (snapVert) {
         for (const v of ev.verts) {
-          trySnap(v[0], v[1], v[2], 'Vertex', 0.16);
+          tryScreenSnap(v[0], v[1], v[2], 'Vertex', 3.0);
         }
       }
       // Edge midpoints & face centers
@@ -1754,20 +1747,39 @@ function getSnappedPoint(event) {
             const ek = a < b ? `${a}-${b}` : `${b}-${a}`;
             if (!seenEdges.has(ek)) {
               seenEdges.add(ek);
-              trySnap((va[0] + vb[0]) * 0.5, (va[1] + vb[1]) * 0.5, (va[2] + vb[2]) * 0.5, 'Edge Midpoint', 0.05);
+              tryScreenSnap((va[0] + vb[0]) * 0.5, (va[1] + vb[1]) * 0.5, (va[2] + vb[2]) * 0.5, 'Edge Midpoint', 1.0);
             }
           }
         }
         if (snapVert && f.length > 0) {
-          trySnap(fx / f.length, fy / f.length, fz / f.length, 'Face Center', 0);
+          tryScreenSnap(fx / f.length, fy / f.length, fz / f.length, 'Face Center', 0);
         }
       }
     }
     if (bestPt) {
-      pt.set(bestPt[0], bestPt[1], bestPt[2]);
+      pt = new THREE.Vector3(bestPt[0], bestPt[1], bestPt[2]);
       snapLabel = bestKind;
     }
   }
+
+  // 2. Face hit (if not snapped to vertex/intersection/midpoint/face center)
+  if (!pt && snapFace && pickMeshes.length > 0) {
+    const hits = raycaster.intersectObjects(pickMeshes.map(pm => pm.mesh), false);
+    if (hits.length > 0) {
+      pt = hits[0].point.clone();
+      snapLabel = 'Face';
+    }
+  }
+
+  // 3. Ground plane fallback
+  if (!pt) {
+    const hit = new THREE.Vector3();
+    if (raycaster.ray.intersectPlane(groundPlane, hit)) {
+      pt = hit;
+      snapLabel = 'Ground';
+    }
+  }
+  if (!pt) return null;
 
   // 4. Grid snap (if not snapped to vertex/intersection/midpoint/face center)
   const snappedToGeom = snapLabel === 'Vertex' || snapLabel === 'Intersection' || snapLabel === 'Edge Midpoint' || snapLabel === 'Face Center';
@@ -3477,79 +3489,98 @@ function getKnifeSnapPoint(e) {
   const part = getActivePart();
   if (!part) return null;
   const rect = canvas.getBoundingClientRect();
-  mouseNDC.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-  mouseNDC.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+  const mouseX = e.clientX - rect.left;
+  const mouseY = e.clientY - rect.top;
+  mouseNDC.x = (mouseX / rect.width) * 2 - 1;
+  mouseNDC.y = -(mouseY / rect.height) * 2 + 1;
   raycaster.setFromCamera(mouseNDC, camera);
 
-  const activeEntries = pickMeshes.filter(pm => pm.partId === part.id);
-  const hits = raycaster.intersectObjects(activeEntries.map(pm => pm.mesh), false);
-  if (hits.length === 0) {
-    const pt = getSnappedPoint(e);
-    if (!pt) return null;
-    return { pos: [pt.x, pt.y, pt.z], faceIdx: -1, kind: 'Snap' };
-  }
-
-  const hit = hits[0];
-  const entry = activeEntries.find(pm => pm.mesh === hit.object);
-  const fi = entry ? entry.triToFace[hit.faceIndex] : -1;
-  const p = [hit.point.x, hit.point.y, hit.point.z];
   const snapVert = document.getElementById('snap-vert').checked;
   const snapMid = document.getElementById('snap-mid')?.checked ?? false;
   const snapGrid = document.getElementById('snap-grid').checked;
   const gridStep = Math.max(1, parseFloat(document.getElementById('grid-step').value) || 10);
 
-  // 1. Snap to edge-face intersection, existing vertex, or edge/midpoint of the hit face
+  const activeEntries = pickMeshes.filter(pm => pm.partId === part.id);
+  const hits = raycaster.intersectObjects(activeEntries.map(pm => pm.mesh), false);
+  const hit = hits.length > 0 ? hits[0] : null;
+  const entry = hit ? activeEntries.find(pm => pm.mesh === hit.object) : null;
+  const fi = (hit && entry) ? entry.triToFace[hit.faceIndex] : -1;
+
+  // 1. Screen-space snap to intersections and vertices (all visible parts, with active part verts prioritized)
+  if (snapVert) {
+    const SNAP_PX = 16;
+    const proj = new THREE.Vector3();
+    let bestScore = Infinity;
+    let bestZ = Infinity;
+    let bestPos = null;
+    let bestKind = null;
+    const tryScreenSnap = (x, y, z, kind, bonusPx = 0) => {
+      proj.set(x, y, z).project(camera);
+      if (proj.z < -1 || proj.z > 1) return;
+      const sx = (proj.x * 0.5 + 0.5) * rect.width;
+      const sy = (-proj.y * 0.5 + 0.5) * rect.height;
+      const px = Math.hypot(sx - mouseX, sy - mouseY);
+      if (px > SNAP_PX) return;
+      const score = px - bonusPx;
+      if (score < bestScore - 1.5 || (Math.abs(score - bestScore) <= 1.5 && proj.z < bestZ)) {
+        bestScore = score;
+        bestZ = proj.z;
+        bestPos = [x, y, z];
+        bestKind = kind;
+      }
+    };
+
+    const interPts = getEdgeFaceIntersections();
+    for (let i = 0; i < interPts.length; i++) {
+      const ip = interPts[i];
+      tryScreenSnap(ip[0], ip[1], ip[2], 'Intersection', 3.5);
+    }
+    for (const pObj of state.parts) {
+      if (!pObj.visible) continue;
+      const ev = evaluateMirroredPart(pObj);
+      const bonus = (pObj.id === part.id) ? 3.0 : 2.0;
+      for (const v of ev.verts) {
+        tryScreenSnap(v[0], v[1], v[2], 'Vertex', bonus);
+      }
+    }
+    if (bestPos) {
+      document.getElementById('snap-indicator').textContent =
+        `Knife: ${bestKind} (${bestPos[0].toFixed(1)}, ${bestPos[1].toFixed(1)}, ${bestPos[2].toFixed(1)})`;
+      return { pos: bestPos, faceIdx: fi, kind: bestKind };
+    }
+  }
+
+  if (!hit) {
+    const pt = getSnappedPoint(e);
+    if (!pt) return null;
+    return { pos: [pt.x, pt.y, pt.z], faceIdx: -1, kind: 'Snap' };
+  }
+
+  const p = [hit.point.x, hit.point.y, hit.point.z];
   const snapThresh = Math.max(0.5, Math.min(20, getWorldUnitsPerPixel(hit.point) * 18));
   let bestPos = p;
   let kind = 'Face';
   const f = (fi >= 0 && fi < part.faces.length) ? part.faces[fi] : null;
-  if (snapVert) {
-    let bestID = snapThresh;
-    const interPts = getEdgeFaceIntersections();
-    for (let i = 0; i < interPts.length; i++) {
-      const ip = interPts[i];
-      const d = Math.hypot(ip[0] - p[0], ip[1] - p[1], ip[2] - p[2]);
-      if (d < bestID) {
-        bestID = d;
-        bestPos = [ip[0], ip[1], ip[2]];
-        kind = 'Intersection';
-      }
-    }
 
-    if (kind === 'Face') {
-      let bestVD = snapThresh;
-      const vertList = f ? f : part.verts.map((_, i) => i);
-      for (const vi of vertList) {
-        const v = part.verts[vi];
-        const d = Math.hypot(v[0] - p[0], v[1] - p[1], v[2] - p[2]);
-        if (d < bestVD) {
-          bestVD = d;
-          bestPos = [v[0], v[1], v[2]];
-          kind = 'Vertex';
-        }
-      }
-    }
-
-    // 2. If not snapped to an intersection or vertex, snap to nearest edge (or edge midpoint) of the hit face
-    if (kind === 'Face' && f) {
-      let bestED = snapThresh;
-      for (let i = 0; i < f.length; i++) {
-        const a = part.verts[f[i]];
-        const b = part.verts[f[(i + 1) % f.length]];
-        const abx = b[0] - a[0], aby = b[1] - a[1], abz = b[2] - a[2];
-        const lenSq = abx * abx + aby * aby + abz * abz;
-        if (lenSq < 1e-10) continue;
-        let t = ((p[0] - a[0]) * abx + (p[1] - a[1]) * aby + (p[2] - a[2]) * abz) / lenSq;
-        t = Math.max(0, Math.min(1, t));
-        // Slight magnetic snap to exact midpoint
-        if (snapMid && Math.abs(t - 0.5) < 0.08) t = 0.5;
-        const qx = a[0] + abx * t, qy = a[1] + aby * t, qz = a[2] + abz * t;
-        const d = Math.hypot(p[0] - qx, p[1] - qy, p[2] - qz);
-        if (d < bestED) {
-          bestED = d;
-          bestPos = [qx, qy, qz];
-          kind = (snapMid && t === 0.5) ? 'Edge Midpoint' : 'Edge';
-        }
+  // 2. Snap to nearest edge (or edge midpoint) of the hit face
+  if (snapVert && f) {
+    let bestED = snapThresh;
+    for (let i = 0; i < f.length; i++) {
+      const a = part.verts[f[i]];
+      const b = part.verts[f[(i + 1) % f.length]];
+      const abx = b[0] - a[0], aby = b[1] - a[1], abz = b[2] - a[2];
+      const lenSq = abx * abx + aby * aby + abz * abz;
+      if (lenSq < 1e-10) continue;
+      let t = ((p[0] - a[0]) * abx + (p[1] - a[1]) * aby + (p[2] - a[2]) * abz) / lenSq;
+      t = Math.max(0, Math.min(1, t));
+      // Slight magnetic snap to exact midpoint
+      if (snapMid && Math.abs(t - 0.5) < 0.08) t = 0.5;
+      const qx = a[0] + abx * t, qy = a[1] + aby * t, qz = a[2] + abz * t;
+      const d = Math.hypot(p[0] - qx, p[1] - qy, p[2] - qz);
+      if (d < bestED) {
+        bestED = d;
+        bestPos = [qx, qy, qz];
+        kind = (snapMid && t === 0.5) ? 'Edge Midpoint' : 'Edge';
       }
     }
   }
