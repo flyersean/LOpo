@@ -7,11 +7,11 @@ This guide covers how to navigate, model, align, cut, unwrap UVs, paint in 3D, a
 ## 1. Interface Overview
 
 - **Top Toolbar**:
-  - **File Menu**: Save/Open `.smod` projects, and Import/Export `.obj` and `.stl` files.
+  - **File ▾ Menu**: Start a **📄 New Project**, Save/Open `.smod` projects, Import/Export `.obj` and `.stl` files, and manage saved stamps/primitives.
   - **Selection & Modeling Modes**: `Object`, `Face`, `Edge` (`⟳ Loop`, `◪ Fill`), `Vertex`, `⌖ Align`, `✂ Knife`, `╱ Draw`, `🖌 Paint`, `📏 Measure`, and `✕ Delete`.
   - **Snapping Controls**: `Grid` (with millimeter step), `Face`, `Intersect`, and `Midpoint`.
-  - **Camera & Display**: `→ Ortho` / `→ Persp`, `3D`, `Top`, `Front`, `Side`, `⊥ Face`, `◩ Solid`, and `◫ X-Ray`.
-  - **Utilities**: Undo (`↶`), Redo (`↷`), Light/Dark Theme toggle, and `📖 Docs`.
+  - **Camera & Display (`View ▾`)**: `→ Ortho` / `→ Persp`, `3D`, `Top`, `Front`, `Side`, `⊥ Face`, `◩ Solid`, `◫ X-Ray`, **Grid** toggle, and **✛ Axis Markers** toggle.
+  - **Utilities**: Undo (`↶`), Redo (`↷`), **`✓ Apply`** (commits the active preview/tool or saves an Undo checkpoint), Light/Dark Theme toggle, and `📖 Docs`.
 - **Left Panel**: Primitives (`Box`, `Cylinder`, `Wedge`, `Nose Cone`, `Fuselage`, `Wing`, `P-47`), **Groups / Parts** list (with `+ Combine`, `✂ Split`, Duplicate, Visibility, Color Picker, and Delete), **Mirror Mode**, and **Reference Image Planes**.
 - **Center Viewport**: Interactive 3D canvas with top status bar, live **Perspective / Orthographic** badge, and bottom snap/selection readout.
 - **Right Panel**: Slider Resolution, Element Inspector, Transform, Rotate, Push/Pull/Extrude/Inset, Stamp Shape, Booleans (CSG), UV Map & Unwrap (with 3D Paint & 2D UV preview), Knife Tool, and Draw/Line Tool.
@@ -58,7 +58,7 @@ Use the **Slider Resolution** pills at the top of the right panel to control sli
 - **Fine**: `0.25mm` step (`±40mm`)
 - **Ultra**: `0.1mm` step (`±15mm`)
 
-All Transform, Rotate, and Face operations preview live and require clicking **Apply** (or **Cancel**) to commit to the undo stack.
+All Transform, Rotate, and Face operations preview live and require clicking **Apply** (or **`✓ Apply`** in the top toolbar) to commit to the undo stack. Clicking **`✓ Apply`** when no preview is active saves an explicit Undo checkpoint. **Undo (`↶` / `Ctrl+Shift+Z`)** steps back one action at a time: popping the last clicked **Knife/Draw** point, cancelling an active preview without touching the Undo stack, or popping one committed snapshot.
 
 ---
 
@@ -104,6 +104,8 @@ The top toolbar provides independent toggles for precision snapping across **Dra
   - **Cutting faces (2+ points)**: Click across edges, intersections, vertices, or faces on the active object and press `Enter` (or **Apply Cut**) to split the crossed faces cleanly.
   - **Adding geometry**: If the placed points do not split existing faces, pressing `Enter` adds the **vertex** (1 pt), **edge** (2 pts), or **face** (3+ pts) directly into the active object.
 
+- **Lock Plane Mode (Draw & Knife)**: Enable **Lock Plane** in the Line Tool or Knife Tool panel and choose **Auto (View)**, **Top (XZ / Y)**, **Side (XY / Z)**, or **Front (YZ / X)**. Once the first point is placed, all subsequent clicks and snaps project onto that flat plane through the first point to prevent twisted faces (leave unchecked to draw tilted planes freely).
+
 ### Push/Pull, Extrude & Inset
 In **Face** mode, select a face and choose:
 - **Push / Pull**: Moves the face along its normal while stretching adjacent walls.
@@ -122,10 +124,12 @@ In **Face** mode, select a face, pick a preset (`Rectangle`, `9g Servo (23×12mm
 #### Managing / Deleting Saved Stamps (`File → ★ Manage Stamps…`)
 Open **File ▾ → ★ Manage Stamps…** to view all locally saved custom stamps (with their default dimensions and point counts) and click **Delete** next to any stamp to remove it.
 
-### Mirror Mode
-1. Select a part and choose an axis (`Z`, `X`, or `Y`) in **Mirror Mode**.
+### Mirror Mode, Dup & Mirror, and Split
+1. Select a part, choose an axis (`Z`, `X`, or `Y`), and pick the **Mirror Plane** (**`World 0`** or **`Obj Center`**) in **Mirror Mode**.
 2. Click **Mirror** to split the model and edit one half with a live ghost reflection.
 3. Use **Align Seam** to snap center vertices onto the mirror plane, and apply/finish when done.
+4. **Dup & Mirror**: Creates a mirrored duplicate of the selected part across the chosen mirror axis and plane.
+5. **Split**: Splits the two sides along the mirror plane into two separate objects (`(R)` / `(L)`, `(F)` / `(B)`, or `(T)` / `(B)`), both inside Mirror Mode and on any object crossing the mirror plane.
 
 ### Booleans (CSG)
 Select two parts and use **Union**, **Subtract**, or **Intersect** in the **Booleans** panel to perform manifold CSG operations.
@@ -164,6 +168,7 @@ Switch to **📏 Measure** (`M`) and click any two points in the scene to read t
 
 Access all file operations from the **File ▾** menu in the top toolbar:
 
+- **📄 New Project**: Clears the current scene, selections, active tool previews, paint/textures, and undo history (with a confirmation prompt if the scene has parts).
 - **💾 Save (`Ctrl+S`) / 📂 Open (`.smod`)**: Native lossless project format. Preserves all parts, per-part colors, exact quads/n-gons, loose reference edges/points, marked UV seams, unwrapped UVs, mirror state, 3D painted drawings, and saved **custom stamps** (restored into your local stamp library on Open).
 - **⬇ Export / ⬆ Import OBJ (`.obj`)**: Standard Wavefront OBJ format. Preserves separate named parts (`o`), quads/n-gons, and UV coordinates (`vt` / `f v/vt`) for round-tripping with Blender, CAD tools, or slicers.
 - **⬇ Export / ⬆ Import STL (`.stl`)**: Binary STL export and binary/ASCII STL import for 3D printing and CAD workflows.
