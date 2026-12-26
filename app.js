@@ -395,6 +395,36 @@ function restoreSnapshot(json) {
 }
 
 function undo() {
+  // 1. If actively placing Knife or Line points, undo the last clicked point first
+  if (state.mode === 'knife' && state.knifePoints.length > 0) {
+    state.knifePoints.pop();
+    rebuildScene();
+    updateKnifeUI();
+    setStatus('Undo last knife point.');
+    return;
+  }
+  if (state.mode === 'line' && state.linePoints.length > 0) {
+    state.linePoints.pop();
+    rebuildScene();
+    updateLineUI();
+    setStatus('Undo last draw point.');
+    return;
+  }
+  // 2. If there is an uncommitted live preview (Face Op, Rotate Op, or Transform),
+  //    cancel just that preview instead of wiping it AND popping an older undo step.
+  if (state.faceOp) {
+    cancelFaceOp(false);
+    return;
+  }
+  if (state.rotOp) {
+    cancelRotOp(false);
+    return;
+  }
+  if (state.xfBasePart) {
+    cancelTransform(false);
+    return;
+  }
+  // 3. Otherwise pop one committed step from the undo stack
   if (!state.undoStack.length) return;
   state.redoStack.push(JSON.stringify({
     parts: state.parts,
@@ -402,6 +432,25 @@ function undo() {
   }));
   restoreSnapshot(state.undoStack.pop());
   setStatus('Undo');
+}
+
+function globalApply() {
+  if (state.faceOp) { applyFaceOp(); return; }
+  if (state.rotOp) { applyRotOp(); return; }
+  if (state.xfBasePart) {
+    if (commitTransformIfDirty()) setStatus('Transform applied.');
+    return;
+  }
+  if (state.mode === 'knife' && state.knifePoints.length >= 1) {
+    applyKnifeCut();
+    return;
+  }
+  if (state.mode === 'line' && state.linePoints.length >= 3) {
+    closeLineShape();
+    return;
+  }
+  pushUndo();
+  setStatus('Checkpoint saved.');
 }
 
 function redo() {
@@ -4760,6 +4809,7 @@ function toggleGridView() {
 }
 document.getElementById('btn-grid-view').addEventListener('click', toggleGridView);
 
+document.getElementById('btn-global-apply')?.addEventListener('click', globalApply);
 document.getElementById('btn-undo').addEventListener('click', undo);
 document.getElementById('btn-redo').addEventListener('click', redo);
 
